@@ -3,15 +3,49 @@ const bcrypt = require('bcrypt');
 const pool = require('../db/connection');
 const router = express.Router();
 
-// Maps your database role IDs to the Frontend RBAC codes
-const roleMapping = {
-  1: 'SA',  // Super Admin
-  2: 'CEO', // Company Admin
-  3: 'DM',  // Manager
-  4: 'EMP', // Employee
-  5: 'SS',  // Security Staff
-  6: 'MM'   // Maintenance
-};
+// Helper function to map generic DB data to the highly specific RBAC feature matrix
+function getRBACRole(user) {
+  const designation = (user.designation || '').toLowerCase();
+  const roleId = user.role_id;
+
+  // 1. Smart mapping based on designation strings
+  if (designation.includes('hr')) return 'HR';
+  
+  if (designation.includes('engineering') || designation.includes('tech') || designation.includes('software')) {
+    if (roleId === 2 || roleId === 3) return 'IT'; // Engineering Head, Tech Lead
+    return 'EMP'; // Software Engineers
+  }
+  
+  if (designation.includes('facilities') || designation.includes('maintenance')) {
+    if (designation.includes('manager') || designation.includes('head')) return 'MM'; // Maintenance Manager
+    return 'MS'; // Maintenance Tech/Staff
+  }
+  
+  if (designation.includes('security')) {
+    if (designation.includes('manager')) return 'SM'; // Security Manager
+    return 'SS'; // Security Officer/Staff
+  }
+
+  if (designation.includes('ops') || designation.includes('residential') || designation.includes('branch')) {
+    return 'BM'; // Branch / Ops Managers
+  }
+
+  if (designation.includes('finance') && roleId === 2) {
+    return 'CEO'; // Treat Finance Head as an executive role for this matrix
+  }
+
+  // 2. Fallback to broad generic mapping if designation doesn't match above rules
+  const fallbackMapping = {
+    1: 'SA',  // Super Admin
+    2: 'CEO', // Company Admin Fallback
+    3: 'DM',  // General Department Manager
+    4: 'EMP', // General Employee
+    5: 'SS',  // General Security
+    6: 'MS'   // General Maintenance
+  };
+
+  return fallbackMapping[roleId] || 'EMP';
+}
 
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
@@ -38,11 +72,14 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // 3. Send successful response with mapped role
+    // 3. Send successful response with precise mapped role
+    const preciseRoleCode = getRBACRole(user);
+
     res.json({
       name: `${user.first_name} ${user.last_name}`,
-      roleCode: roleMapping[user.role_id] || 'EMP',
-      roleName: user.role_name
+      roleCode: preciseRoleCode,
+      // Using designation as the roleName looks much better in the UI!
+      roleName: user.designation || user.role_name 
     });
 
   } catch (err) {
