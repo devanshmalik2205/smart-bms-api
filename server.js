@@ -6,6 +6,7 @@ const healthRoute = require("./routes/health");
 const authRoute = require("./routes/auth");
 const organizationRoute = require("./routes/organization");
 const parkingRoute = require("./routes/parking");
+const branchRoute = require("./routes/branch");
 
 const app = express();
 
@@ -16,6 +17,7 @@ app.use("/api/health", healthRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/organizations", organizationRoute);
 app.use("/api/parking-slots", parkingRoute);
+app.use("/api/branches", branchRoute);
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
