@@ -53,7 +53,9 @@ router.post('/', async (req, res) => {
     res.status(201).json(result.rows[0]);
   } catch (err) {
     console.error('Error creating parking slot:', err);
-    res.status(500).json({ error: 'Failed to create parking slot' });
+    res.status(500).json({
+      error: err.message
+    });
   }
 });
 
