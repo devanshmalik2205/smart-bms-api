@@ -7,7 +7,6 @@ router.post('/login', async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    // 1. Fetch user, explicitly get role_code, and trace up to organisation_id
     const result = await pool.query(
       `SELECT e.*, r.role_name, r.role_code, b.organisation_id
        FROM employee e 
@@ -24,18 +23,18 @@ router.post('/login', async (req, res) => {
 
     const user = result.rows[0];
 
-    // 2. Compare passwords
     const validPassword = await bcrypt.compare(password, user.password_hash);
     if (!validPassword) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // 3. Send successful response mapping directly to DB roles
+    // ✅ FIXED: Added employee_id so messaging system knows who is logged in
     res.json({
+      employeeId: user.employee_id,
       name: `${user.first_name} ${user.last_name}`,
-      roleCode: user.role_code, 
+      roleCode: user.role_code,
       roleName: user.designation || user.role_name,
-      orgId: user.organisation_id // <-- CRITICAL: Include their Org ID for tenant isolation
+      orgId: user.organisation_id
     });
 
   } catch (err) {
