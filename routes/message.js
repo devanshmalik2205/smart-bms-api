@@ -10,22 +10,20 @@ router.get('/members', async (req, res) => {
     if (!orgId) return res.status(400).json({ error: 'Organization ID is required' });
 
     try {
-        // Fetch all employees, grouping by their department/role. 
-        // Using department_name as 'role' since it's readily joined and reliable.
+        // Fetch all employees in the same organization, excluding the current user
         const query = `
-          SELECT 
-            e.employee_id as id, 
-            CONCAT(e.first_name, ' ', e.last_name) as name, 
-            e.email,
-            d.department_name as role
-          FROM employee e
-          JOIN department d ON e.department_id = d.department_id
-          JOIN branch b ON d.branch_id = b.branch_id
-          WHERE b.organisation_id = $1 AND e.employee_id != $2
-          ORDER BY d.department_name ASC, e.first_name ASC
-        `;
-        // Explicitly parse to integers to prevent PostgreSQL type mismatch errors
-        const result = await pool.query(query, [parseInt(orgId) || 0, parseInt(currentUserId) || 0]);
+      SELECT 
+        e.employee_id as id, 
+        CONCAT(e.first_name, ' ', e.last_name) as name, 
+        e.email,
+        d.department_name as role
+      FROM employee e
+      JOIN department d ON e.department_id = d.department_id
+      JOIN branch b ON d.branch_id = b.branch_id
+      WHERE b.organisation_id = $1 AND e.employee_id != $2
+      ORDER BY d.department_name ASC, e.first_name ASC
+    `;
+        const result = await pool.query(query, [parseInt(orgId, 10), parseInt(currentUserId, 10) || 0]);
         res.json(result.rows);
     } catch (err) {
         console.error('Error fetching members:', err);
@@ -44,13 +42,12 @@ router.get('/', async (req, res) => {
 
     try {
         const query = `
-          SELECT message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp
-          FROM message
-          WHERE (sender_id = $1 AND receiver_id = $2)
-             OR (sender_id = $2 AND receiver_id = $1)
-          ORDER BY sent_at ASC
-        `;
-        // Explicitly parse to integers to prevent PostgreSQL type mismatch errors
+      SELECT message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp
+      FROM message
+      WHERE (sender_id = $1 AND receiver_id = $2)
+         OR (sender_id = $2 AND receiver_id = $1)
+      ORDER BY sent_at ASC
+    `;
         const result = await pool.query(query, [parseInt(currentUserId, 10), parseInt(chatWithId, 10)]);
         res.json(result.rows);
     } catch (err) {
@@ -70,7 +67,7 @@ router.post('/send', async (req, res) => {
     try {
         const result = await pool.query(
             `INSERT INTO message (sender_id, receiver_id, message_text) 
-             VALUES ($1, $2, $3) RETURNING message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp`,
+       VALUES ($1, $2, $3) RETURNING message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp`,
             [parseInt(senderId, 10), parseInt(recipientId, 10), content]
         );
         res.status(201).json(result.rows[0]);
