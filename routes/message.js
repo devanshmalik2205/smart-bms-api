@@ -23,8 +23,8 @@ router.get('/members', async (req, res) => {
                        OR (m.sender_id = $2 AND m.receiver_id = e.employee_id)
                 ) as "lastMessageAt"
             FROM employee e
-            JOIN department d ON e.department_id = d.department_id
-            JOIN branch b ON d.branch_id = b.branch_id
+                     JOIN department d ON e.department_id = d.department_id
+                     JOIN branch b ON d.branch_id = b.branch_id
             WHERE b.organisation_id = $1 AND e.employee_id != $2
             ORDER BY "lastMessageAt" DESC NULLS LAST, e.first_name ASC
         `;
