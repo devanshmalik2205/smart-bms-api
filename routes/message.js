@@ -30,8 +30,9 @@ router.get('/members', async (req, res) => {
 
 // GET chat history with a specific user
 router.get('/', async (req, res) => {
-    const currentUserId = req.headers['x-user-id'];
-    const chatWithId = req.query.chatWith;
+    // Ensure strict integer casting to avoid string mismatch issues
+    const currentUserId = parseInt(req.headers['x-user-id']);
+    const chatWithId = parseInt(req.query.chatWith);
 
     if (!currentUserId || !chatWithId) {
         return res.status(400).json({ error: 'Missing user parameters' });
@@ -55,7 +56,10 @@ router.get('/', async (req, res) => {
 
 // POST send a message
 router.post('/send', async (req, res) => {
-    const { senderId, recipientId, content } = req.body;
+    // Ensure strict integer casting
+    const senderId = parseInt(req.body.senderId);
+    const recipientId = parseInt(req.body.recipientId);
+    const content = req.body.content;
 
     if (!senderId || !recipientId || !content) {
         return res.status(400).json({ error: 'Missing required fields' });
