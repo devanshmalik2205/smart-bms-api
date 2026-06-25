@@ -1,34 +1,85 @@
 require('dotenv').config();
+
 const express = require('express');
 const cors = require("cors");
+const http = require('http');
+const { Server } = require('socket.io');
 
 const healthRoute = require("./routes/health");
 const authRoute = require("./routes/auth");
 const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
 const buildingRoute = require("./routes/building");
-const floorRoute = require("./routes/floor"); // New Floor Route injected
+const floorRoute = require("./routes/floor");
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 
 const app = express();
+const server = http.createServer(app);
+
+// Socket.IO Setup
+const io = new Server(server, {
+    cors: {
+        origin: "*",
+        methods: ["GET", "POST", "PATCH"]
+    }
+});
 
 app.use(cors());
 app.use(express.json());
 
+// Make Socket.IO available inside routes
+app.set("socketio", io);
+
+// API Routes
 app.use("/api/health", healthRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
 app.use("/api/buildings", buildingRoute);
-app.use("/api/floors", floorRoute); // Floor Route Mounted
+app.use("/api/floors", floorRoute);
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 
-const PORT = process.env.PORT || 5000;
+// Test Route
 app.get("/hello", (req, res) => {
-  res.send("HELLO FROM MY SERVER");
+    res.send("HELLO FROM MY SERVER");
 });
-app.listen(PORT, () => {
+
+// Store connected users
+const connectedUsers = new Map();
+
+io.on("connection", (socket) => {
+    console.log(`Connected client session: ${socket.id}`);
+
+    socket.on("register_user", (userId) => {
+        if (userId) {
+            connectedUsers.set(String(userId), socket.id);
+            console.log(
+                `Employee mapping complete: User [${userId}] -> Socket [${socket.id}]`
+            );
+        }
+    });
+
+    socket.on("disconnect", () => {
+        for (const [userId, socketId] of connectedUsers.entries()) {
+            if (socketId === socket.id) {
+                connectedUsers.delete(userId);
+                console.log(
+                    `User connection dropped for employee ID: ${userId}`
+                );
+                break;
+            }
+        }
+    });
+});
+
+// Make connected users accessible inside routes
+app.set("connectedUsers", connectedUsers);
+
+const PORT = process.env.PORT || 5000;
+
+// IMPORTANT: Use server.listen() instead of app.listen() for Socket.IO
+server.listen(PORT, () => {
     console.log(`Smart BMS Backend running on port ${PORT}`);
 });
