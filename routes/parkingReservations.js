@@ -22,7 +22,67 @@ router.get("/", async (req, res) => {
 
 // CREATE reservation
 
+// CREATE reservation
+
 router.post("/", async (req, res) => {
+
+  console.log("POST reservation hit");
+  console.log(req.body);
+
+  const {
+    employee_id,
+    slot_id,
+    reservation_date,
+    start_time,
+    end_time,
+    reservation_type,
+    vehicle_number
+  } = req.body;
+
+  try {
+
+    console.log("Before INSERT");
+
+    const result = await pool.query(
+      `
+      INSERT INTO parking_reservation
+      (
+        employee_id,
+        slot_id,
+        reservation_date,
+        start_time,
+        end_time,
+        reservation_type,
+        vehicle_number
+      )
+      VALUES ($1,$2,$3,$4,$5,$6,$7)
+      RETURNING *;
+      `,
+      [
+        employee_id,
+        slot_id,
+        reservation_date,
+        start_time,
+        end_time,
+        reservation_type,
+        vehicle_number
+      ]
+    );
+
+    console.log("After INSERT");
+
+    res.status(201).json(result.rows[0]);
+
+  } catch (error) {
+
+    console.log("INSERT FAILED");
+    console.error(error);
+
+    res.status(500).json({
+      error: error.message
+    });
+
+  }
 
 });
 
