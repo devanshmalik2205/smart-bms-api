@@ -6,6 +6,7 @@ const healthRoute = require("./routes/health");
 const authRoute = require("./routes/auth");
 const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
+const floorRoute = require("./routes/floor"); // Newly added
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 
@@ -18,6 +19,7 @@ app.use("/api/health", healthRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
+app.use("/api/floors", floorRoute); // Connected here
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 
