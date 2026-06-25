@@ -2,7 +2,7 @@ const express = require('express');
 const pool = require('../db/connection');
 const router = express.Router();
 
-// GET floor telemetry and structure for the active organization
+// GET building telemetry and floor structure for the active organization
 router.get('/telemetry', async (req, res) => {
     const orgId = req.headers['x-org-id'] || 1;
 
@@ -45,19 +45,21 @@ router.get('/telemetry', async (req, res) => {
             const isAlert = issueCount > 0;
             const isGround = f.floor_number === 0;
 
-            // Generate contextual names and mock live telemetry based on floor role
-            let name = isGround ? 'Basement / Lobby' : `FL ${f.floor_number}`;
+            // Generate contextual names from DB descriptions (e.g. "Third Floor — Finance")
+            let name = isGround ? 'Lobby & Security' : `FL ${f.floor_number}`;
             if (f.description && f.description.includes('—')) {
-                name = `FL ${f.floor_number}: ${f.description.split('—')[1].trim()}`;
+                name = f.description.split('—')[1].trim();
             }
+            
+            const fullName = isGround ? `FL 0: ${name}` : `FL ${f.floor_number}: ${name}`;
 
             return {
                 id: f.floor_id,
                 floor_number: f.floor_number,
-                name: name,
+                name: fullName,
                 short_name: isGround ? 'Basement' : `FL ${f.floor_number}`,
                 status: isAlert ? 'Alert' : (isGround ? 'Idle' : 'Optimal'),
-                occupancy: isGround ? 5 : (isAlert ? 95 : Math.floor(Math.random() * 30 + 55)), // e.g. 55-85%
+                occupancy: isGround ? 5 : (isAlert ? 95 : Math.floor(Math.random() * 30 + 55)), // mock live telemetry
                 hvac: isAlert ? 'Temp Dev' : (isGround ? 'Eco' : 'Nominal'),
                 issues: issueCount
             };
@@ -69,8 +71,8 @@ router.get('/telemetry', async (req, res) => {
         });
 
     } catch (err) {
-        console.error('Error fetching floor telemetry:', err);
-        res.status(500).json({ error: 'Server error fetching floor data' });
+        console.error('Error fetching building telemetry:', err);
+        res.status(500).json({ error: 'Server error fetching building data' });
     }
 });
 
