@@ -4,32 +4,22 @@ const router = express.Router();
 
 // GET organization members for the chat directory
 router.get('/members', async (req, res) => {
+    const orgId = req.headers['x-org-id'];
     const currentUserId = req.headers['x-user-id'];
 
-    if (!currentUserId) return res.status(400).json({ error: 'User ID is required' });
+    if (!orgId) return res.status(400).json({ error: 'Organization ID is required' });
 
     try {
-        // Automatically determine the user's organization via a subquery
-        // and fetch all other employees in that exact same organization
+        // Fetch all employees in the same organization, excluding the current user
         const query = `
-          SELECT 
-            e.employee_id as id, 
-            CONCAT(e.first_name, ' ', e.last_name) as name, 
-            e.email,
-            d.department_name as role
-          FROM employee e
-          JOIN department d ON e.department_id = d.department_id
-          JOIN branch b ON d.branch_id = b.branch_id
-          WHERE b.organisation_id = (
-              SELECT b2.organisation_id 
-              FROM employee e2
-              JOIN department d2 ON e2.department_id = d2.department_id
-              JOIN branch b2 ON d2.branch_id = b2.branch_id
-              WHERE e2.employee_id = $1
-          ) AND e.employee_id != $1
-          ORDER BY d.department_name ASC, e.first_name ASC
-        `;
-        const result = await pool.query(query, [parseInt(currentUserId, 10) || 0]);
+      SELECT e.employee_id as id, CONCAT(e.first_name, ' ', e.last_name) as name, e.email
+      FROM employee e
+      JOIN department d ON e.department_id = d.department_id
+      JOIN branch b ON d.branch_id = b.branch_id
+      WHERE b.organisation_id = $1 AND e.employee_id != $2
+      ORDER BY e.first_name ASC
+    `;
+        const result = await pool.query(query, [orgId, currentUserId || 0]);
         res.json(result.rows);
     } catch (err) {
         console.error('Error fetching members:', err);
@@ -54,7 +44,7 @@ router.get('/', async (req, res) => {
          OR (sender_id = $2 AND receiver_id = $1)
       ORDER BY sent_at ASC
     `;
-        const result = await pool.query(query, [parseInt(currentUserId, 10), parseInt(chatWithId, 10)]);
+        const result = await pool.query(query, [currentUserId, chatWithId]);
         res.json(result.rows);
     } catch (err) {
         console.error('Error fetching messages:', err);
@@ -74,7 +64,7 @@ router.post('/send', async (req, res) => {
         const result = await pool.query(
             `INSERT INTO message (sender_id, receiver_id, message_text) 
        VALUES ($1, $2, $3) RETURNING message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp`,
-            [parseInt(senderId, 10), parseInt(recipientId, 10), content]
+            [senderId, recipientId, content]
         );
         res.status(201).json(result.rows[0]);
     } catch (err) {
