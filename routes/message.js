@@ -9,14 +9,14 @@ router.get('/members', async (req, res) => {
 
     try {
         const query = `
-            SELECT
-                e.employee_id as id,
-                CONCAT(e.first_name, ' ', e.last_name) as name,
+            SELECT 
+                e.employee_id as id, 
+                CONCAT(e.first_name, ' ', e.last_name) as name, 
                 e.email,
                 d.department_name as role
             FROM employee e
-                     JOIN department d ON e.department_id = d.department_id
-                     JOIN branch b ON d.branch_id = b.branch_id
+            JOIN department d ON e.department_id = d.department_id
+            JOIN branch b ON d.branch_id = b.branch_id
             WHERE b.organisation_id = $1 AND e.employee_id != $2
             ORDER BY d.department_name ASC, e.first_name ASC
         `;
@@ -30,9 +30,8 @@ router.get('/members', async (req, res) => {
 
 // GET chat history with a specific user
 router.get('/', async (req, res) => {
-    // Ensure strict integer casting to avoid string mismatch issues
-    const currentUserId = parseInt(req.headers['x-user-id']);
-    const chatWithId = parseInt(req.query.chatWith);
+    const currentUserId = req.headers['x-user-id'];
+    const chatWithId = req.query.chatWith;
 
     if (!currentUserId || !chatWithId) {
         return res.status(400).json({ error: 'Missing user parameters' });
@@ -56,10 +55,7 @@ router.get('/', async (req, res) => {
 
 // POST send a message
 router.post('/send', async (req, res) => {
-    // Ensure strict integer casting
-    const senderId = parseInt(req.body.senderId);
-    const recipientId = parseInt(req.body.recipientId);
-    const content = req.body.content;
+    const { senderId, recipientId, content } = req.body;
 
     if (!senderId || !recipientId || !content) {
         return res.status(400).json({ error: 'Missing required fields' });
@@ -67,9 +63,9 @@ router.post('/send', async (req, res) => {
 
     try {
         const result = await pool.query(
-            `INSERT INTO message (sender_id, receiver_id, message_text)
-             VALUES ($1, $2, $3)
-                 RETURNING message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp`,
+            `INSERT INTO message (sender_id, receiver_id, message_text) 
+             VALUES ($1, $2, $3) 
+             RETURNING message_id, sender_id, receiver_id, message_text as content, sent_at as timestamp`,
             [senderId, recipientId, content]
         );
         res.status(201).json(result.rows[0]);
