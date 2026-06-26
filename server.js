@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require("cors");
 
+const parkingSlotRoute = require("./routes/parking");
 const healthRoute = require("./routes/health");
 const authRoute = require("./routes/auth");
 const organizationRoute = require("./routes/organization");
@@ -15,6 +16,7 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+app.use("/api/parking-slots", parkingSlotRoute);
 app.use("/api/health", healthRoute);
 app.use("/api/auth", authRoute);
 app.use("/api/organizations", organizationRoute);
