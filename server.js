@@ -5,6 +5,7 @@ const cors = require("cors");
 const http = require('http');
 const { Server } = require('socket.io');
 
+const parkingSlotRoute = require("./routes/parking");
 const healthRoute = require("./routes/health");
 const authRoute = require("./routes/auth");
 const organizationRoute = require("./routes/organization");
@@ -30,6 +31,7 @@ const io = new Server(server, {
 app.use(cors());
 app.use(express.json());
 
+app.use("/api/parking-slots", parkingSlotRoute);
 // Make Socket.IO available inside routes
 app.set("socketio", io);
 
