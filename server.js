@@ -13,6 +13,7 @@ const buildingRoute = require("./routes/building");
 const floorRoute = require("./routes/floor");
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
+const employeeRoute = require("./routes/employees");
 
 const app = express();
 const server = http.createServer(app);
@@ -40,6 +41,7 @@ app.use("/api/buildings", buildingRoute);
 app.use("/api/floors", floorRoute);
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
+app.use("/api/employees", employeeRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {

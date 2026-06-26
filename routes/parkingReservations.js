@@ -20,9 +20,7 @@ router.get("/", async (req, res) => {
 
 
 
-// CREATE reservation
 
-// CREATE reservation
 
 router.post("/", async (req, res) => {
 
@@ -90,11 +88,84 @@ router.post("/", async (req, res) => {
 
 router.put("/:id", async (req, res) => {
 
+  const { id } = req.params;
+
+  const {
+    employee_id,
+    slot_id,
+    reservation_date,
+    start_time,
+    end_time,
+    reservation_type,
+    vehicle_number
+  } = req.body;
+
+  try {
+
+    const result = await pool.query(
+      `
+      UPDATE parking_reservation
+      SET
+        employee_id = $1,
+        slot_id = $2,
+        reservation_date = $3,
+        start_time = $4,
+        end_time = $5,
+        reservation_type = $6,
+        vehicle_number = $7
+      WHERE reservation_id = $8
+      RETURNING *;
+      `,
+      [
+        employee_id,
+        slot_id,
+        reservation_date,
+        start_time,
+        end_time,
+        reservation_type,
+        vehicle_number,
+        id
+      ]
+    );
+
+    res.json(result.rows[0]);
+
+  } catch (error) {
+
+    console.error("Error updating reservation:", error);
+
+    res.status(500).json({
+      error: error.message
+    });
+
+  }
+
 });
 
-// DELETE reservation
-
 router.delete("/:id", async (req, res) => {
+
+  const { id } = req.params;
+
+  try {
+
+    await pool.query(
+      `DELETE FROM parking_reservation WHERE reservation_id = $1`,
+      [id]
+    );
+
+    res.json({
+      message: "Reservation deleted successfully"
+    });
+
+  } catch (error) {
+
+    console.error("Error deleting reservation:", error);
+
+    res.status(500).json({
+      error: error.message
+    });
+
+  }
 
 });
 
