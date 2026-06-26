@@ -8,6 +8,7 @@ const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
+const employeeRoute = require("./routes/employees");
 
 const app = express();
 
@@ -20,6 +21,7 @@ app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
+app.use("/api/employees", employeeRoute);
 
 const PORT = process.env.PORT || 5000;
 app.get("/hello", (req, res) => {
