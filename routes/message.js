@@ -8,25 +8,17 @@ router.get('/members', async (req, res) => {
     const currentUserId = req.headers['x-user-id'] || 0;
 
     try {
-        // Updated Query: Pulls the exact timestamp of the MOST RECENT message between the current user 
-        // and each contact. This ensures the directory sorts perfectly by recent activity on initial load.
         const query = `
             SELECT
                 e.employee_id as id,
                 CONCAT(e.first_name, ' ', e.last_name) as name,
                 e.email,
-                d.department_name as role,
-                (
-                    SELECT MAX(sent_at) 
-                    FROM message m 
-                    WHERE (m.sender_id = e.employee_id AND m.receiver_id = $2) 
-                       OR (m.sender_id = $2 AND m.receiver_id = e.employee_id)
-                ) as "lastMessageAt"
+                d.department_name as role
             FROM employee e
-            JOIN department d ON e.department_id = d.department_id
-            JOIN branch b ON d.branch_id = b.branch_id
+                     JOIN department d ON e.department_id = d.department_id
+                     JOIN branch b ON d.branch_id = b.branch_id
             WHERE b.organisation_id = $1 AND e.employee_id != $2
-            ORDER BY "lastMessageAt" DESC NULLS LAST, e.first_name ASC
+            ORDER BY d.department_name ASC, e.first_name ASC
         `;
         const result = await pool.query(query, [parseInt(orgId), parseInt(currentUserId)]);
         res.json(result.rows);
