@@ -11,6 +11,7 @@ const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
 const buildingRoute = require("./routes/building");
 const floorRoute = require("./routes/floor");
+const spaceRoute = require("./routes/space"); // <-- Added
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 const employeeRoute = require("./routes/employees");
@@ -39,6 +40,7 @@ app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
 app.use("/api/buildings", buildingRoute);
 app.use("/api/floors", floorRoute);
+app.use("/api/spaces", spaceRoute); // <-- Added
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 app.use("/api/employees", employeeRoute);
