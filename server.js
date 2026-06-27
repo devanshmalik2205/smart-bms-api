@@ -17,6 +17,9 @@ const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 const employeeRoute = require("./routes/employees");
 const notificationRoute = require("./routes/notification");
+const roleRoute = require("./routes/roles");
+const leaveRoute = require("./routes/leaves");
+const attendanceRoute = require("./routes/attendance");
 
 const app = express();
 const server = http.createServer(app);
@@ -48,6 +51,9 @@ app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 app.use("/api/employees", employeeRoute);
 app.use("/api/notifications", notificationRoute);
+app.use("/api/roles", roleRoute);
+app.use("/api/leaves", leaveRoute);
+app.use("/api/attendance", attendanceRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {
