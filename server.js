@@ -49,6 +49,7 @@ app.use("/api/spaces", spaceRoute); // <-- Added
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 app.use("/api/employees", employeeRoute);
+app.use("/api/notifications", notificationRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {
