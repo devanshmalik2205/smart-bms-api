@@ -16,6 +16,9 @@ const spaceRoute = require("./routes/space"); // <-- Added
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 const employeeRoute = require("./routes/employees");
+const notificationRoute = require("./routes/notification");
+// after all other app.use lines:
+app.use("/api/notifications", notificationRoute);
 
 const app = express();
 const server = http.createServer(app);
