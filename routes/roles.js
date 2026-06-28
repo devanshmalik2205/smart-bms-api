@@ -4,7 +4,7 @@ const pool = require("../db/connection");
 
 router.get("/", async (req, res) => {
   try {
-    const result = await pool.query("SELECT * FROM roles");
+    const result = await pool.query("SELECT * FROM role ORDER BY role_id ASC");
     res.json(result.rows);
   } catch (err) {
     console.error(err);
@@ -14,10 +14,12 @@ router.get("/", async (req, res) => {
 
 router.post("/", async (req, res) => {
   try {
-    const { name, description } = req.body;
+    const { role_name, name, description, role_code } = req.body;
+    const finalName = role_name || name || "Custom Role";
+    const finalCode = role_code || "CUST";
     const result = await pool.query(
-      "INSERT INTO roles (name, description) VALUES ($1, $2) RETURNING *",
-      [name, description]
+      "INSERT INTO role (role_name, description, role_code) VALUES ($1, $2, $3) RETURNING *",
+      [finalName, description || "", finalCode]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -29,10 +31,12 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, description } = req.body;
+    const { role_name, name, description, role_code } = req.body;
+    const finalName = role_name || name || "Custom Role";
+    const finalCode = role_code || "CUST";
     const result = await pool.query(
-      "UPDATE roles SET name = $1, description = $2 WHERE id = $3 RETURNING *",
-      [name, description, id]
+      "UPDATE role SET role_name = $1, description = $2, role_code = $3 WHERE role_id = $4 RETURNING *",
+      [finalName, description || "", finalCode, id]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -44,7 +48,7 @@ router.put("/:id", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await pool.query("DELETE FROM roles WHERE id = $1", [id]);
+    await pool.query("DELETE FROM role WHERE role_id = $1", [id]);
     res.json({ message: "Deleted successfully" });
   } catch (err) {
     console.error(err);

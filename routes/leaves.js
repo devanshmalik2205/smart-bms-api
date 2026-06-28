@@ -4,7 +4,12 @@ const pool = require("../db/connection");
 
 router.get("/", async (req, res) => {
   try {
-    const result = await pool.query("SELECT * FROM leaves");
+    const result = await pool.query(`
+      SELECT lr.*, COALESCE(e.first_name || ' ' || e.last_name, 'Employee #' || lr.employee_id) as employee_name 
+      FROM leave_request lr 
+      LEFT JOIN employee e ON lr.employee_id = e.employee_id 
+      ORDER BY lr.leave_id DESC
+    `);
     res.json(result.rows);
   } catch (err) {
     console.error(err);
@@ -14,10 +19,11 @@ router.get("/", async (req, res) => {
 
 router.post("/", async (req, res) => {
   try {
-    const { employee_id, leave_type, start_date, end_date, status } = req.body;
+    const { employee_id, leave_type, start_date, end_date, reason, status } = req.body;
+    const empId = parseInt(employee_id || 1, 10);
     const result = await pool.query(
-      "INSERT INTO leaves (employee_id, leave_type, start_date, end_date, status) VALUES ($1, $2, $3, $4, $5) RETURNING *",
-      [employee_id, leave_type, start_date, end_date, status]
+      "INSERT INTO leave_request (employee_id, approver_id, leave_type, start_date, end_date, reason, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
+      [empId, 1, leave_type || "Annual", start_date || new Date().toISOString().slice(0,10), end_date || new Date().toISOString().slice(0,10), reason || "", status || "pending"]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -29,10 +35,10 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const { leave_type, start_date, end_date, status } = req.body;
+    const { leave_type, start_date, end_date, reason, status } = req.body;
     const result = await pool.query(
-      "UPDATE leaves SET leave_type = $1, start_date = $2, end_date = $3, status = $4 WHERE id = $5 RETURNING *",
-      [leave_type, start_date, end_date, status, id]
+      "UPDATE leave_request SET leave_type = $1, start_date = $2, end_date = $3, reason = $4, status = $5 WHERE leave_id = $6 RETURNING *",
+      [leave_type || "Annual", start_date || new Date().toISOString().slice(0,10), end_date || new Date().toISOString().slice(0,10), reason || "", status || "pending", id]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -44,7 +50,7 @@ router.put("/:id", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await pool.query("DELETE FROM leaves WHERE id = $1", [id]);
+    await pool.query("DELETE FROM leave_request WHERE leave_id = $1", [id]);
     res.json({ message: "Deleted successfully" });
   } catch (err) {
     console.error(err);

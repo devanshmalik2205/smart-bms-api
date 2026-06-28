@@ -20,6 +20,7 @@ const notificationRoute = require("./routes/notification");
 const roleRoute = require("./routes/roles");
 const leaveRoute = require("./routes/leaves");
 const attendanceRoute = require("./routes/attendance");
+const payrollRoute = require("./routes/payroll");
 
 const app = express();
 const server = http.createServer(app);
@@ -54,6 +55,7 @@ app.use("/api/notifications", notificationRoute);
 app.use("/api/roles", roleRoute);
 app.use("/api/leaves", leaveRoute);
 app.use("/api/attendance", attendanceRoute);
+app.use("/api/payroll", payrollRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {
