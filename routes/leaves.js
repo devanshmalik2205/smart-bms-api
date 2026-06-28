@@ -10,7 +10,14 @@ router.get("/", async (req, res) => {
       LEFT JOIN employee e ON lr.employee_id = e.employee_id 
       ORDER BY lr.leave_id DESC
     `);
-    res.json(result.rows);
+    
+    const formatted = result.rows.map(row => ({
+      ...row,
+      start_date: row.start_date ? new Date(row.start_date).toISOString().slice(0, 10) : "",
+      end_date: row.end_date ? new Date(row.end_date).toISOString().slice(0, 10) : ""
+    }));
+
+    res.json(formatted);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to fetch data" });
