@@ -26,4 +26,28 @@ router.get("/db-schema", async (req, res) => {
   }
 });
 
+router.get("/db-info", async (req, res) => {
+  try {
+    const versionRes = await pool.query("SELECT version(), current_database(), current_user");
+    let isNeon = false;
+    let timelineId = null;
+    try {
+      const neonRes = await pool.query("SHOW neon.timeline_id");
+      isNeon = true;
+      timelineId = neonRes.rows[0]?.neon_timeline_id || "yes";
+    } catch (e) {
+      if (versionRes.rows[0]?.version?.toLowerCase().includes("neon")) {
+        isNeon = true;
+      }
+    }
+    res.json({
+      ...versionRes.rows[0],
+      isNeon,
+      timelineId
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
