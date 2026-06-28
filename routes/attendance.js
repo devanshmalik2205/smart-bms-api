@@ -13,16 +13,6 @@ const calcHoursBetween = (checkIn, checkOut) => {
   return Math.max(0, parseFloat((diff / 60).toFixed(2)));
 };
 
-// ─── Helper: normalize attendance status for DB check constraint ─────────────
-const normalizeStatus = (s) => {
-  if (!s) return "present";
-  const lower = String(s).trim().toLowerCase();
-  if (lower === "half day" || lower === "half_day") return "half_day";
-  if (lower === "on leave" || lower === "on_leave") return "on_leave";
-  if (lower === "absent") return "absent";
-  return "present";
-};
-
 // ─── GET today's attendance for one employee (IST date) ──────────────────────
 // Must be defined before GET /:id so 'today' isn't treated as an ID
 router.get("/today/:employeeId", async (req, res) => {
@@ -73,7 +63,7 @@ router.post("/checkin", async (req, res) => {
          $1,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::time,
-         'present'
+         'Present'
        )
        RETURNING *,
          TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
@@ -110,7 +100,7 @@ router.put("/checkout/:id", async (req, res) => {
     const checkOutTime = nowResult.rows[0].ist_time;
     const checkInTime = String(current.rows[0].check_in_time).slice(0, 5);
     const totalHours = calcHoursBetween(checkInTime, checkOutTime);
-    const status = is_half_day ? "half_day" : "present";
+    const status = is_half_day ? "Half Day" : "Present";
 
     const result = await pool.query(
       `UPDATE attendance
@@ -167,7 +157,7 @@ router.post("/", async (req, res) => {
     } = req.body;
     const empId   = parseInt(employee_id || 1, 10);
     const attDate = attendance_date || date || new Date().toISOString().slice(0, 10);
-    const attStatus = normalizeStatus(attendance_status || status);
+    const attStatus = attendance_status || status || "Present";
     let hrs = parseFloat(String(total_hours || "8").replace(/[^0-9.]/g, ""));
     if (isNaN(hrs)) hrs = 8;
 
@@ -181,7 +171,7 @@ router.post("/", async (req, res) => {
     res.status(201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to create attendance record: " + err.message });
+    res.status(500).json({ error: "Failed to create attendance record" });
   }
 });
 
@@ -195,7 +185,7 @@ router.put("/:id", async (req, res) => {
       check_in_time, check_out_time, total_hours,
     } = req.body;
     const attDate   = attendance_date || date || new Date().toISOString().slice(0, 10);
-    const attStatus = normalizeStatus(attendance_status || status);
+    const attStatus = attendance_status || status || "Present";
     let hrs = parseFloat(String(total_hours || "8").replace(/[^0-9.]/g, ""));
     if (isNaN(hrs)) hrs = 8;
 
@@ -213,7 +203,7 @@ router.put("/:id", async (req, res) => {
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to update attendance record: " + err.message });
+    res.status(500).json({ error: "Failed to update attendance record" });
   }
 });
 
