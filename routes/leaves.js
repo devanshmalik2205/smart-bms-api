@@ -2,19 +2,48 @@ const express = require("express");
 const router = express.Router();
 const pool = require("../db/connection");
 
-// ─── Auto-migrate: add new columns if not present ────────────────────────────
+// ─── Auto-migrate: add new columns & leave_type table ─────────────────────────
 (async () => {
   try {
     await pool.query(`
       ALTER TABLE leave_request
         ADD COLUMN IF NOT EXISTS rejection_reason TEXT,
-        ADD COLUMN IF NOT EXISTS approved_checkout_time TIME
+        ADD COLUMN IF NOT EXISTS approved_checkout_time TIME;
+
+      CREATE TABLE IF NOT EXISTS leave_type (
+        leave_type_name VARCHAR(100) PRIMARY KEY
+      );
     `);
-    console.log("[leaves] Schema ready: rejection_reason + approved_checkout_time");
+
+    const check = await pool.query("SELECT COUNT(*) FROM leave_type");
+    if (parseInt(check.rows[0].count, 10) === 0) {
+      const defaultTypes = [
+        'Annual Leave', 'Sick Leave', 'Casual Leave',
+        'Half Day', 'Maternity Leave', 'Paternity Leave',
+        'Work From Home', 'Unpaid Leave'
+      ];
+      for (const t of defaultTypes) {
+        await pool.query("INSERT INTO leave_type (leave_type_name) VALUES ($1) ON CONFLICT DO NOTHING", [t]);
+      }
+      console.log("[leaves] Seeded default leave types.");
+    } else {
+      console.log("[leaves] Schema ready: leave_request columns + leave_type table");
+    }
   } catch (e) {
     console.error("[leaves] Migration skipped:", e.message);
   }
 })();
+
+// ─── GET leave types ──────────────────────────────────────────────────────────
+router.get("/types", async (req, res) => {
+  try {
+    const result = await pool.query("SELECT leave_type_name FROM leave_type ORDER BY leave_type_name ASC");
+    res.json(result.rows.map(r => r.leave_type_name));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch leave types" });
+  }
+});
 
 // ─── GET all ──────────────────────────────────────────────────────────────────
 router.get("/", async (req, res) => {
