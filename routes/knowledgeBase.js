@@ -38,11 +38,9 @@ router.get('/', async (req, res) => {
         const result = await pool.query(query, params);
         res.json(result.rows);
     } catch (err) {
-        console.error('❌ KB GET ERROR TYPE:', typeof err);
-        console.error('❌ KB GET ERROR CODE:', err?.code);
-        console.error('❌ KB GET ERROR STACK:', err?.stack);
-        console.error('❌ KB GET ERROR JSON:', JSON.stringify(err, Object.getOwnPropertyNames(err || {})));
-        res.status(500).json({ error: `Database Error: ${err?.message}` });
+        // Cleaned up logging to avoid leaking sensitive information
+        console.error(`[GET /api/knowledge-base] Error: ${err.message}`);
+        res.status(500).json({ error: 'An internal server error occurred while retrieving articles.' });
     }
 });
 
@@ -62,11 +60,9 @@ router.post('/', async (req, res) => {
         );
         res.status(201).json(result.rows[0]);
     } catch (err) {
-        console.error('❌ KB POST ERROR TYPE:', typeof err);
-        console.error('❌ KB POST ERROR CODE:', err?.code);
-        console.error('❌ KB POST ERROR STACK:', err?.stack);
-        console.error('❌ KB POST ERROR JSON:', JSON.stringify(err, Object.getOwnPropertyNames(err || {})));
-        res.status(500).json({ error: `Database Error: ${err?.message}` });
+        // Cleaned up logging to avoid leaking sensitive information
+        console.error(`[POST /api/knowledge-base] Error: ${err.message}`);
+        res.status(500).json({ error: 'An internal server error occurred while creating the article.' });
     }
 });
 
