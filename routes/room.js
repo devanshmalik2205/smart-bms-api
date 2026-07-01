@@ -10,6 +10,7 @@ router.get('/', async (req, res) => {
         let query = 'SELECT * FROM room';
         const params = [];
         
+        // Ensure we only fetch rooms for the actively selected floor
         if (floorId) {
             query += ' WHERE floor_id = $1';
             params.push(floorId);
