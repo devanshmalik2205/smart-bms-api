@@ -12,7 +12,7 @@ const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
 const buildingRoute = require("./routes/building");
 const floorRoute = require("./routes/floor");
-const spaceRoute = require("./routes/space"); // <-- Added
+const spaceRoute = require("./routes/space"); 
 const departmentRoute = require("./routes/department");
 const roomRoute = require("./routes/room");
 const bookingRoute = require("./routes/booking");
@@ -29,18 +29,23 @@ const knowledgeBaseRoute = require("./routes/knowledgeBase");
 const app = express();
 const server = http.createServer(app);
 
+// Use a configurable environment variable for CORS (defaults to *)
+// This avoids hardcoding allowed origins
+const corsOptions = {
+    origin: process.env.CLIENT_URL || "*",
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE"]
+};
+
 // Socket.IO Setup
 const io = new Server(server, {
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST", "PATCH"]
-    }
+    cors: corsOptions
 });
 
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(express.json());
 
 app.use("/api/parking-slots", parkingSlotRoute);
+
 // Make Socket.IO available inside routes
 app.set("socketio", io);
 
@@ -51,7 +56,7 @@ app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
 app.use("/api/buildings", buildingRoute);
 app.use("/api/floors", floorRoute);
-app.use("/api/spaces", spaceRoute); // <-- Added
+app.use("/api/spaces", spaceRoute);
 app.use("/api/departments", departmentRoute);
 app.use("/api/rooms", roomRoute);
 app.use("/api/bookings", bookingRoute);
