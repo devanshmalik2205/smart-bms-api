@@ -51,6 +51,10 @@ app.use("/api/spaces", spaceRoute); // <-- Added
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 app.use("/api/employees", employeeRoute);
+app.use("/api/departments", (req, res, next) => {
+    req.url = "/departments" + (req.url === "/" ? "" : req.url);
+    employeeRoute(req, res, next);
+});
 app.use("/api/notifications", notificationRoute);
 app.use("/api/roles", roleRoute);
 app.use("/api/leaves", leaveRoute);

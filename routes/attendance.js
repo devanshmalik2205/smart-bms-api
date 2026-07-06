@@ -13,11 +13,30 @@ const calcHoursBetween = (checkIn, checkOut) => {
   return Math.max(0, parseFloat((diff / 60).toFixed(2)));
 };
 
+// ─── Helper: normalize status string for DB check constraint ──────────────────
+const normalizeStatus = (val) => {
+  if (!val) return "present";
+  const st = String(val).trim().toLowerCase();
+  if (st === "present" || st === "absent" || st === "late" || st === "holiday") {
+    return st;
+  }
+  if (st === "halfday" || st === "half day" || st === "half_day" || st === "half") {
+    return "half day";
+  }
+  if (st === "onleave" || st === "on leave" || st === "on_leave" || st === "leave") {
+    return "on leave";
+  }
+  return st;
+};
+
 // ─── GET today's attendance for one employee (IST date) ──────────────────────
 // Must be defined before GET /:id so 'today' isn't treated as an ID
 router.get("/today/:employeeId", async (req, res) => {
   try {
     const { employeeId } = req.params;
+    if (!employeeId || isNaN(parseInt(employeeId, 10))) {
+      return res.status(400).json({ error: "Valid employee_id is required" });
+    }
     const result = await pool.query(
       `SELECT a.*,
          COALESCE(e.first_name || ' ' || e.last_name, 'Employee #' || a.employee_id) AS employee_name,
@@ -28,7 +47,7 @@ router.get("/today/:employeeId", async (req, res) => {
        LEFT JOIN employee e ON a.employee_id = e.employee_id
        WHERE a.employee_id = $1
          AND a.attendance_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date`,
-      [employeeId]
+      [parseInt(employeeId, 10)]
     );
     res.json(result.rows[0] || null);
   } catch (err) {
@@ -63,7 +82,7 @@ router.post("/checkin", async (req, res) => {
          $1,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::time,
-         'Present'
+         'present'
        )
        RETURNING *,
          TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
@@ -82,12 +101,15 @@ router.post("/checkin", async (req, res) => {
 router.put("/checkout/:id", async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid attendance ID is required" });
+    }
     const { is_half_day } = req.body;
 
     // Fetch existing check-in time
     const current = await pool.query(
       "SELECT check_in_time FROM attendance WHERE attendance_id = $1",
-      [id]
+      [parseInt(id, 10)]
     );
     if (!current.rows[0]) {
       return res.status(404).json({ error: "Attendance record not found" });
@@ -100,7 +122,7 @@ router.put("/checkout/:id", async (req, res) => {
     const checkOutTime = nowResult.rows[0].ist_time;
     const checkInTime = String(current.rows[0].check_in_time).slice(0, 5);
     const totalHours = calcHoursBetween(checkInTime, checkOutTime);
-    const status = is_half_day ? "Half Day" : "Present";
+    const status = is_half_day ? "half day" : "present";
 
     const result = await pool.query(
       `UPDATE attendance
@@ -112,7 +134,7 @@ router.put("/checkout/:id", async (req, res) => {
          TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
          TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time,
          attendance_date::text AS attendance_date`,
-      [checkOutTime, totalHours, status, id]
+      [checkOutTime, totalHours, status, parseInt(id, 10)]
     );
     res.json(result.rows[0]);
   } catch (err) {
@@ -121,10 +143,21 @@ router.put("/checkout/:id", async (req, res) => {
   }
 });
 
-// ─── GET all (admin/manager view) ─────────────────────────────────────────────
+// ─── Security Middleware: Attendance Write Check ──────────────────────────────
+const checkAttendanceWrite = (req, res, next) => {
+  const roleCode = req.headers['x-user-role'];
+  if (!roleCode || ['EMP', 'MS', 'SS'].includes(roleCode)) {
+    return res.status(403).json({ error: 'Forbidden: You do not have permission to modify attendance records.' });
+  }
+  next();
+};
+
+// ─── GET all (admin/manager view - Filtered by Tenant Isolation) ──────────────
 router.get("/", async (req, res) => {
+  const roleCode = req.headers['x-user-role'];
+  const orgId = req.headers['x-org-id'];
   try {
-    const result = await pool.query(`
+    let query = `
       SELECT a.*,
         COALESCE(e.first_name || ' ' || e.last_name, 'Employee #' || a.employee_id) AS employee_name,
         TO_CHAR(a.check_in_time,  'HH24:MI') AS check_in_time,
@@ -132,9 +165,17 @@ router.get("/", async (req, res) => {
         a.attendance_date::text AS attendance_date
       FROM attendance a
       LEFT JOIN employee e ON a.employee_id = e.employee_id
-      ORDER BY a.attendance_date DESC, a.attendance_id DESC
-    `);
+      LEFT JOIN department d ON e.department_id = d.department_id
+      LEFT JOIN branch b ON d.branch_id = b.branch_id
+    `;
+    const params = [];
+    if (roleCode !== 'PA' && orgId) {
+      query += ` WHERE (b.organisation_id = $1 OR b.organisation_id IS NULL)`;
+      params.push(orgId);
+    }
+    query += ` ORDER BY a.attendance_date DESC, a.attendance_id DESC`;
 
+    const result = await pool.query(query, params);
     const formatted = result.rows.map((row) => ({
       ...row,
       date: row.attendance_date,
@@ -148,74 +189,143 @@ router.get("/", async (req, res) => {
 });
 
 // ─── POST create (admin/manager manual entry) ─────────────────────────────────
-router.post("/", async (req, res) => {
+router.post("/", checkAttendanceWrite, async (req, res) => {
   try {
     const {
       employee_id, attendance_date, date,
       attendance_status, status,
       check_in_time, check_out_time, total_hours,
     } = req.body;
-    const empId   = parseInt(employee_id || 1, 10);
+    if (!employee_id || isNaN(parseInt(employee_id, 10))) {
+      return res.status(400).json({ error: "Valid employee_id is required" });
+    }
+    const empId = parseInt(employee_id, 10);
     const attDate = attendance_date || date || new Date().toISOString().slice(0, 10);
-    const attStatus = attendance_status || status || "Present";
-    let hrs = parseFloat(String(total_hours || "8").replace(/[^0-9.]/g, ""));
-    if (isNaN(hrs)) hrs = 8;
+    const attStatus = normalizeStatus(attendance_status || status || "present");
+
+    let inTime = check_in_time;
+    let outTime = check_out_time;
+    let hrs = parseFloat(String(total_hours || "").replace(/[^0-9.]/g, ""));
+
+    if (!inTime || !outTime || isNaN(hrs)) {
+      // Query employee's branch shift configuration
+      const branchRes = await pool.query(
+        `SELECT b.check_in_hour, b.check_in_minute, b.check_out_hour, b.check_out_minute
+         FROM employee e
+         LEFT JOIN department d ON e.department_id = d.department_id
+         LEFT JOIN branch b ON d.branch_id = b.branch_id
+         WHERE e.employee_id = $1`,
+        [empId]
+      );
+      if (branchRes.rows.length > 0 && branchRes.rows[0].check_in_hour != null) {
+        const br = branchRes.rows[0];
+        const pad = (n) => String(n || 0).padStart(2, '0');
+        if (!inTime) inTime = `${pad(br.check_in_hour)}:${pad(br.check_in_minute)}`;
+        if (!outTime) outTime = `${pad(br.check_out_hour)}:${pad(br.check_out_minute)}`;
+        if (isNaN(hrs)) {
+          const startMin = (br.check_in_hour * 60) + (br.check_in_minute || 0);
+          const endMin = (br.check_out_hour * 60) + (br.check_out_minute || 0);
+          hrs = Math.max(0, parseFloat(((endMin - startMin) / 60).toFixed(2)));
+        }
+      } else {
+        if (!inTime) inTime = "09:00";
+        if (!outTime) outTime = "17:00";
+        if (isNaN(hrs)) hrs = 8;
+      }
+    }
+
+    const existing = await pool.query("SELECT attendance_id FROM attendance WHERE employee_id = $1 AND attendance_date = $2", [empId, attDate]);
+    if (existing.rows.length > 0) {
+      const attId = existing.rows[0].attendance_id;
+      const result = await pool.query(
+        `UPDATE attendance
+         SET check_in_time      = $1::time,
+             check_out_time     = $2::time,
+             total_hours        = $3,
+             attendance_status  = $4
+         WHERE attendance_id = $5
+         RETURNING *,
+           TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
+           TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time,
+           attendance_date::text AS attendance_date`,
+        [inTime, outTime, hrs, attStatus, attId]
+      );
+      return res.status(200).json(result.rows[0]);
+    }
 
     const result = await pool.query(
       `INSERT INTO attendance
          (employee_id, attendance_date, check_in_time, check_out_time, total_hours, attendance_status)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      [empId, attDate, check_in_time || "09:00", check_out_time || "17:00", hrs, attStatus]
+       VALUES ($1, $2, $3::time, $4::time, $5, $6)
+       RETURNING *,
+         TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
+         TO_CHAR(check_out_time,  'HH24:MI') AS check_out_time,
+         attendance_date::text AS attendance_date`,
+      [empId, attDate, inTime, outTime, hrs, attStatus]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to create attendance record" });
+    res.status(500).json({ error: "Failed to create attendance record: " + err.message });
   }
 });
 
 // ─── PUT update (admin/manager manual edit) ───────────────────────────────────
-router.put("/:id", async (req, res) => {
+router.put("/:id", checkAttendanceWrite, async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid attendance ID is required" });
+    }
     const {
       attendance_date, date,
       attendance_status, status,
       check_in_time, check_out_time, total_hours,
     } = req.body;
     const attDate   = attendance_date || date || new Date().toISOString().slice(0, 10);
-    const attStatus = attendance_status || status || "Present";
+    const attStatus = normalizeStatus(attendance_status || status || "present");
     let hrs = parseFloat(String(total_hours || "8").replace(/[^0-9.]/g, ""));
     if (isNaN(hrs)) hrs = 8;
 
     const result = await pool.query(
       `UPDATE attendance
        SET attendance_date    = $1,
-           check_in_time      = $2,
-           check_out_time     = $3,
+           check_in_time      = $2::time,
+           check_out_time     = $3::time,
            total_hours        = $4,
            attendance_status  = $5
        WHERE attendance_id = $6
-       RETURNING *`,
-      [attDate, check_in_time || "09:00", check_out_time || "17:00", hrs, attStatus, id]
+       RETURNING *,
+         TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
+         TO_CHAR(check_out_time,  'HH24:MI') AS check_out_time,
+         attendance_date::text AS attendance_date`,
+      [attDate, check_in_time || "09:00", check_out_time || "17:00", hrs, attStatus, parseInt(id, 10)]
     );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Attendance record not found" });
+    }
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to update attendance record" });
+    res.status(500).json({ error: "Failed to update attendance record: " + err.message });
   }
 });
 
 // ─── DELETE ───────────────────────────────────────────────────────────────────
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", checkAttendanceWrite, async (req, res) => {
   try {
     const { id } = req.params;
-    await pool.query("DELETE FROM attendance WHERE attendance_id = $1", [id]);
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid attendance ID is required" });
+    }
+    const result = await pool.query("DELETE FROM attendance WHERE attendance_id = $1 RETURNING attendance_id", [parseInt(id, 10)]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Attendance record not found" });
+    }
     res.json({ message: "Deleted successfully" });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to delete attendance record" });
+    res.status(500).json({ error: "Failed to delete attendance record: " + err.message });
   }
 });
 
