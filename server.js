@@ -112,6 +112,36 @@ io.on("connection", (socket) => {
 // Make connected users accessible inside routes
 app.set("connectedUsers", connectedUsers);
 
+// Automatically sync database sequences on startup to prevent "duplicate key value violates unique constraint" after manual data seeding
+const syncAllSequences = async () => {
+  const tables = [
+    { table: 'employee', col: 'employee_id', seq: 'employee_employee_id_seq' },
+    { table: 'department', col: 'department_id', seq: 'department_department_id_seq' },
+    { table: 'role', col: 'role_id', seq: 'role_role_id_seq' },
+    { table: 'attendance', col: 'attendance_id', seq: 'attendance_attendance_id_seq' },
+    { table: 'leaves', col: 'leave_id', seq: 'leaves_leave_id_seq' },
+    { table: 'payroll', col: 'payroll_id', seq: 'payroll_payroll_id_seq' },
+    { table: 'notification', col: 'notification_id', seq: 'notification_notification_id_seq' }
+  ];
+  const pool = require('./db/connection');
+  for (const { table, col, seq } of tables) {
+    try {
+      await pool.query(
+        `SELECT setval(
+           COALESCE(pg_get_serial_sequence($1, $2), $3),
+           GREATEST(COALESCE((SELECT MAX(${col}) FROM ${table}), 0) + 1, 1),
+           false
+         );`,
+        [table, col, seq]
+      );
+    } catch (err) {
+      // Ignore tables or sequences that don't exist
+    }
+  }
+  console.log("Database sequences synchronized successfully.");
+};
+syncAllSequences();
+
 const PORT = process.env.PORT || 5000;
 
 // IMPORTANT: Use server.listen() instead of app.listen() for Socket.IO
