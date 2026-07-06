@@ -1,0 +1,124 @@
+const express = require('express');
+const pool = require('../db/connection');
+const router = express.Router();
+
+// GET /api/assets/dashboard - Fetch comprehensive asset analytics and reference lists
+router.get('/dashboard', async (req, res) => {
+    try {
+        // 1. Fetch all assets with joined location and assignee data
+        const assetsQuery = `
+            SELECT a.asset_id, a.asset_type, a.asset_name, a.purchase_date, a.serial_number, a.status,
+                   a.assigned_employee_id, a.room_id,
+                   e.first_name || ' ' || e.last_name as assigned_to,
+                   r.room_name
+            FROM asset a
+            LEFT JOIN employee e ON a.assigned_employee_id = e.employee_id
+            LEFT JOIN room r ON a.room_id = r.room_id
+            ORDER BY a.asset_id DESC
+        `;
+        const assetsRes = await pool.query(assetsQuery);
+        const assets = assetsRes.rows;
+
+        // 2. Fetch recent lifecycle activity
+        const activityQuery = `
+            SELECT al.lifecycle_id, al.stage as action, al.date, al.remarks, 
+                   a.asset_name as item, a.asset_type
+            FROM asset_lifecycle al
+            JOIN asset a ON al.asset_id = a.asset_id
+            ORDER BY al.date DESC, al.lifecycle_id DESC
+            LIMIT 8
+        `;
+        const activityRes = await pool.query(activityQuery);
+
+        // 3. Fetch Employees for Assignment Dropdown
+        const employeesRes = await pool.query(`SELECT employee_id, first_name || ' ' || last_name as full_name FROM employee ORDER BY first_name`);
+        
+        // 4. Fetch Rooms for Location Dropdown
+        const roomsRes = await pool.query(`SELECT room_id, room_name FROM room ORDER BY room_name`);
+
+        // 5. Calculate Analytics
+        const stats = {
+            total: assets.length,
+            active: assets.filter(a => a.status === 'active').length,
+            maintenance: assets.filter(a => a.status === 'under_maintenance').length,
+            inactive: assets.filter(a => a.status === 'inactive' || a.status === 'disposed').length,
+            categories: [...new Set(assets.map(a => a.asset_type))].length,
+            assigned: assets.filter(a => a.assigned_to).length
+        };
+
+        const distribution = [
+            { name: 'Active', value: stats.active, percent: Math.round((stats.active / stats.total) * 100) || 0, color: '#68d391' },
+            { name: 'Maintenance', value: stats.maintenance, percent: Math.round((stats.maintenance / stats.total) * 100) || 0, color: '#f6ad55' },
+            { name: 'Inactive/Disposed', value: stats.inactive, percent: Math.round((stats.inactive / stats.total) * 100) || 0, color: '#fc8181' }
+        ];
+
+        const categoryCount = assets.reduce((acc, curr) => {
+            acc[curr.asset_type] = (acc[curr.asset_type] || 0) + 1;
+            return acc;
+        }, {});
+        
+        const categories = Object.keys(categoryCount).map(key => ({
+            name: key,
+            count: categoryCount[key],
+            assigned: assets.filter(a => a.asset_type === key && a.assigned_to).length
+        }));
+
+        res.json({
+            assets: assets,
+            activity: activityRes.rows,
+            stats: stats,
+            distribution: distribution,
+            categories: categories,
+            employees: employeesRes.rows,
+            rooms: roomsRes.rows
+        });
+    } catch (err) {
+        console.error('Error fetching asset dashboard data:', err);
+        res.status(500).json({ error: 'Server error fetching asset data' });
+    }
+});
+
+// POST /api/assets - Add a new asset and its barcode
+router.post('/', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        const { asset_name, asset_type, serial_number, status, assigned_employee_id, room_id, purchase_date } = req.body;
+
+        await client.query('BEGIN');
+
+        // Insert into Asset table (using serial_number as the unique barcode identifier)
+        const insertAssetQuery = `
+            INSERT INTO asset (asset_name, asset_type, serial_number, status, assigned_employee_id, room_id, purchase_date)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING asset_id
+        `;
+        
+        const empId = assigned_employee_id ? parseInt(assigned_employee_id) : null;
+        const rmId = room_id ? parseInt(room_id) : null;
+        const pDate = purchase_date || new Date().toISOString().split('T')[0];
+
+        const assetRes = await client.query(insertAssetQuery, [
+            asset_name, asset_type, serial_number, status || 'active', empId, rmId, pDate
+        ]);
+        
+        const newAssetId = assetRes.rows[0].asset_id;
+
+        // Insert initial lifecycle record
+        const insertLifecycleQuery = `
+            INSERT INTO asset_lifecycle (asset_id, stage, date, remarks)
+            VALUES ($1, 'Purchased/Added', NOW(), 'Asset formally registered into the system with barcode mapping.')
+        `;
+        await client.query(insertLifecycleQuery, [newAssetId]);
+
+        await client.query('COMMIT');
+        res.status(201).json({ message: 'Asset created successfully', asset_id: newAssetId, barcode: serial_number });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Error creating asset:', err);
+        res.status(500).json({ error: 'Failed to create asset' });
+    } finally {
+        client.release();
+    }
+});
+
+module.exports = router;

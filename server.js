@@ -12,7 +12,10 @@ const organizationRoute = require("./routes/organization");
 const branchRoute = require("./routes/branch");
 const buildingRoute = require("./routes/building");
 const floorRoute = require("./routes/floor");
-const spaceRoute = require("./routes/space"); // <-- Added
+const spaceRoute = require("./routes/space"); 
+const departmentRoute = require("./routes/department");
+const roomRoute = require("./routes/room");
+const bookingRoute = require("./routes/booking");
 const reservationRoutes = require("./routes/parkingReservations");
 const messageRoute = require("./routes/message");
 const employeeRoute = require("./routes/employees");
@@ -21,22 +24,29 @@ const roleRoute = require("./routes/roles");
 const leaveRoute = require("./routes/leaves");
 const attendanceRoute = require("./routes/attendance");
 const payrollRoute = require("./routes/payroll");
+const knowledgeBaseRoute = require("./routes/knowledgeBase");
+const assetRoute = require("./routes/asset"); // <-- Added Asset Route
 
 const app = express();
 const server = http.createServer(app);
 
+// Use a configurable environment variable for CORS (defaults to *)
+// This avoids hardcoding allowed origins
+const corsOptions = {
+    origin: process.env.CLIENT_URL || "*",
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE"]
+};
+
 // Socket.IO Setup
 const io = new Server(server, {
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST", "PATCH"]
-    }
+    cors: corsOptions
 });
 
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(express.json());
 
 app.use("/api/parking-slots", parkingSlotRoute);
+
 // Make Socket.IO available inside routes
 app.set("socketio", io);
 
@@ -47,7 +57,10 @@ app.use("/api/organizations", organizationRoute);
 app.use("/api/branches", branchRoute);
 app.use("/api/buildings", buildingRoute);
 app.use("/api/floors", floorRoute);
-app.use("/api/spaces", spaceRoute); // <-- Added
+app.use("/api/spaces", spaceRoute);
+app.use("/api/departments", departmentRoute);
+app.use("/api/rooms", roomRoute);
+app.use("/api/bookings", bookingRoute);
 app.use("/api/parking-reservations", reservationRoutes);
 app.use("/api/messages", messageRoute);
 app.use("/api/employees", employeeRoute);
@@ -60,6 +73,8 @@ app.use("/api/roles", roleRoute);
 app.use("/api/leaves", leaveRoute);
 app.use("/api/attendance", attendanceRoute);
 app.use("/api/payroll", payrollRoute);
+app.use("/api/knowledge-base", knowledgeBaseRoute);
+app.use("/api/assets", assetRoute); // <-- Registered Asset Route
 
 // Test Route
 app.get("/hello", (req, res) => {

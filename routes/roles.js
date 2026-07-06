@@ -189,7 +189,6 @@ router.put("/permissions", checkRbacWritePermission, async (req, res) => {
       .json({ error: "Failed to update permission: " + err.message });
   }
 });
-
 router.get("/", async (req, res) => {
   try {
     const result = await pool.query("SELECT * FROM role ORDER BY role_id ASC");

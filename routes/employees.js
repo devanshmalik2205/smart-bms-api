@@ -18,25 +18,23 @@ router.get("/", async (req, res) => {
   try {
     let query = `
       SELECT 
-        e.employee_id,
-        e.first_name,
-        e.last_name,
-        e.email,
-        e.phone,
-        e.designation,
-        e.salary,
-        e.joining_date,
-        e.status,
-        e.department_id,
-        e.role_id,
-        e.manager_id,
+        e.*,
         r.role_name,
         r.role_code,
-        d.department_name
+        d.department_name,
+        b.branch_name,
+        b.branch_id,
+        b.organisation_id as organization_id,
+        o.organisation_name as organization_name,
+        bldg.building_name,
+        f.floor_name
       FROM employee e
       LEFT JOIN role r ON e.role_id = r.role_id
       LEFT JOIN department d ON e.department_id = d.department_id
       LEFT JOIN branch b ON d.branch_id = b.branch_id
+      LEFT JOIN organisation o ON b.organisation_id = o.organisation_id
+      LEFT JOIN floor f ON d.floor_id = f.floor_id
+      LEFT JOIN building bldg ON f.building_id = bldg.building_id
     `;
     const params = [];
     if (roleCode !== 'PA' && orgId) {
@@ -85,9 +83,24 @@ router.get("/:id", async (req, res) => {
       return res.status(400).json({ error: "Valid employee ID is required" });
     }
     const result = await pool.query(
-      `SELECT e.*, r.role_name, r.role_code, d.department_name FROM employee e 
+      `SELECT 
+        e.*, 
+        r.role_name, 
+        r.role_code,
+        d.department_name,
+        b.branch_name,
+        b.branch_id,
+        b.organisation_id as organization_id,
+        o.organisation_name as organization_name,
+        bldg.building_name,
+        f.floor_name
+       FROM employee e 
        LEFT JOIN role r ON e.role_id = r.role_id 
-       LEFT JOIN department d ON e.department_id = d.department_id 
+       LEFT JOIN department d ON e.department_id = d.department_id
+       LEFT JOIN branch b ON d.branch_id = b.branch_id
+       LEFT JOIN organisation o ON b.organisation_id = o.organisation_id
+       LEFT JOIN floor f ON d.floor_id = f.floor_id
+       LEFT JOIN building bldg ON f.building_id = bldg.building_id
        WHERE e.employee_id = $1`,
       [parseInt(id, 10)]
     );
