@@ -2,7 +2,10 @@ const express = require("express");
 const router = express.Router();
 const pool = require("../db/connection");
 
-const parseNum = (val) => parseFloat(String(val || "0").replace(/[^0-9.]/g, "")) || 0;
+const parseNum = (val) => {
+  const parsed = parseFloat(String(val || "0").replace(/[^0-9.-]/g, ""));
+  return isNaN(parsed) ? 0 : parsed;
+};
 
 const monthMap = {
   january: "01", february: "02", march: "03", april: "04", may: "05", june: "06",
@@ -95,7 +98,8 @@ router.post("/", checkPayrollAdmin, async (req, res) => {
     const basic = parseNum(basic_salary);
     const bon = parseNum(bonus);
     const ded = parseNum(deductions);
-    const net = parseNum(net_salary || net_pay) || (basic + bon - ded);
+    const providedNet = net_salary !== undefined ? net_salary : net_pay;
+    const net = providedNet !== undefined && providedNet !== null && providedNet !== "" ? parseNum(providedNet) : (basic + bon - ded);
 
     if (basic < 0 || bon < 0 || ded < 0 || net < 0) {
       return res.status(400).json({ error: "Salary components and net pay cannot be negative" });
@@ -134,7 +138,8 @@ router.put("/:id", checkPayrollAdmin, async (req, res) => {
     const basic = parseNum(basic_salary);
     const bon = parseNum(bonus);
     const ded = parseNum(deductions);
-    const net = parseNum(net_salary || net_pay) || (basic + bon - ded);
+    const providedNet = net_salary !== undefined ? net_salary : net_pay;
+    const net = providedNet !== undefined && providedNet !== null && providedNet !== "" ? parseNum(providedNet) : (basic + bon - ded);
 
     if (basic < 0 || bon < 0 || ded < 0 || net < 0) {
       return res.status(400).json({ error: "Salary components and net pay cannot be negative" });

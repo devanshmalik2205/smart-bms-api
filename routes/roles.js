@@ -106,6 +106,7 @@ const ensureWorkforcePermissionsReady = async () => {
 })();
 
 const RBAC_FEATURE = "Role-Based Access Control (RBAC)";
+const PROTECTED_SYSTEM_ROLES = ['SA', 'PA', 'CEO', 'HR', 'BM', 'DM', 'MM', 'SM', 'IT', 'EMP', 'SS', 'MS'];
 
 const normalizeRoleCode = (value) =>
   String(value || "")
@@ -203,7 +204,7 @@ router.post("/", checkRbacWritePermission, async (req, res) => {
   try {
     const { role_name, name, description, role_code } = req.body;
     const finalName = role_name || name;
-    const finalCode = role_code;
+    const finalCode = String(role_code || "").trim().toUpperCase();
     if (!finalName || !finalCode) {
       return res
         .status(400)

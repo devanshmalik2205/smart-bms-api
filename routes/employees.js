@@ -134,6 +134,10 @@ router.post("/", checkAdminOrHR, async (req, res) => {
     if (!first_name || !email) {
       return res.status(400).json({ error: "First name and email are required" });
     }
+    const finalSalary = parseFloat(salary) || 0;
+    if (finalSalary < 0) {
+      return res.status(400).json({ error: "Salary cannot be negative" });
+    }
 
     const result = await pool.query(
       `INSERT INTO employee 
@@ -146,7 +150,7 @@ router.post("/", checkAdminOrHR, async (req, res) => {
         email,
         phone || "",
         designation || "",
-        parseFloat(salary) || 0,
+        finalSalary,
         joining_date || new Date().toISOString().slice(0, 10),
         status || "active",
         parseInt(department_id) || null,
@@ -186,6 +190,26 @@ router.put("/:id", checkAdminOrHR, async (req, res) => {
     if (!first_name || !email) {
       return res.status(400).json({ error: "First name and email are required" });
     }
+    const finalSalary = parseFloat(salary) || 0;
+    if (finalSalary < 0) {
+      return res.status(400).json({ error: "Salary cannot be negative" });
+    }
+
+    const roleCode = req.headers['x-user-role'];
+    const orgId = req.headers['x-org-id'];
+    if (roleCode !== 'PA' && orgId) {
+      const check = await pool.query(
+        `SELECT e.employee_id 
+         FROM employee e 
+         LEFT JOIN department d ON e.department_id = d.department_id
+         LEFT JOIN branch b ON d.branch_id = b.branch_id
+         WHERE e.employee_id = $1 AND (b.organisation_id = $2 OR b.organisation_id IS NULL)`,
+         [parseInt(id, 10), orgId]
+      );
+      if (check.rows.length === 0) {
+        return res.status(403).json({ error: "Forbidden: You do not have permission to modify an employee outside your organization." });
+      }
+    }
 
     const result = await pool.query(
       `UPDATE employee SET
@@ -208,7 +232,7 @@ router.put("/:id", checkAdminOrHR, async (req, res) => {
         email,
         phone || "",
         designation || "",
-        parseFloat(salary) || 0,
+        finalSalary,
         joining_date || new Date().toISOString().slice(0, 10),
         status || "active",
         parseInt(department_id) || null,
@@ -234,6 +258,22 @@ router.delete("/:id", checkAdminOrHR, async (req, res) => {
     const { id } = req.params;
     if (!id || isNaN(parseInt(id, 10))) {
       return res.status(400).json({ error: "Valid employee ID is required" });
+    }
+
+    const roleCode = req.headers['x-user-role'];
+    const orgId = req.headers['x-org-id'];
+    if (roleCode !== 'PA' && orgId) {
+      const check = await pool.query(
+        `SELECT e.employee_id 
+         FROM employee e 
+         LEFT JOIN department d ON e.department_id = d.department_id
+         LEFT JOIN branch b ON d.branch_id = b.branch_id
+         WHERE e.employee_id = $1 AND (b.organisation_id = $2 OR b.organisation_id IS NULL)`,
+         [parseInt(id, 10), orgId]
+      );
+      if (check.rows.length === 0) {
+        return res.status(403).json({ error: "Forbidden: You do not have permission to delete an employee outside your organization." });
+      }
     }
     const result = await pool.query("DELETE FROM employee WHERE employee_id = $1 RETURNING employee_id", [parseInt(id, 10)]);
     if (result.rows.length === 0) {

@@ -106,23 +106,31 @@ router.put("/checkout/:id", async (req, res) => {
     }
     const { is_half_day } = req.body;
 
-    // Fetch existing check-in time
+    // Fetch existing check-in time and date
     const current = await pool.query(
-      "SELECT check_in_time FROM attendance WHERE attendance_id = $1",
+      "SELECT check_in_time, attendance_date FROM attendance WHERE attendance_id = $1",
       [parseInt(id, 10)]
     );
     if (!current.rows[0]) {
       return res.status(404).json({ error: "Attendance record not found" });
     }
 
-    // Get current IST time as "HH:MM"
+    // Get current IST time and date
     const nowResult = await pool.query(
-      `SELECT TO_CHAR((NOW() AT TIME ZONE 'Asia/Kolkata')::time, 'HH24:MI') AS ist_time`
+      `SELECT TO_CHAR((NOW() AT TIME ZONE 'Asia/Kolkata')::time, 'HH24:MI') AS ist_time,
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS ist_date`
     );
+    const attDateStr = new Date(current.rows[0].attendance_date).toISOString().slice(0, 10);
+    const todayDateStr = new Date(nowResult.rows[0].ist_date).toISOString().slice(0, 10);
+    
+    if (attDateStr !== todayDateStr) {
+      return res.status(400).json({ error: "Check-out must occur on the same calendar day as check-in. Please contact HR." });
+    }
+
     const checkOutTime = nowResult.rows[0].ist_time;
     const checkInTime = String(current.rows[0].check_in_time).slice(0, 5);
     const totalHours = calcHoursBetween(checkInTime, checkOutTime);
-    const status = is_half_day ? "half day" : "present";
+    const status = (is_half_day === true || is_half_day === "true") ? "half day" : "present";
 
     const result = await pool.query(
       `UPDATE attendance
@@ -205,7 +213,7 @@ router.post("/", checkAttendanceWrite, async (req, res) => {
 
     let inTime = check_in_time;
     let outTime = check_out_time;
-    let hrs = parseFloat(String(total_hours || "").replace(/[^0-9.]/g, ""));
+    let hrs = total_hours !== undefined && total_hours !== null && total_hours !== "" ? parseFloat(String(total_hours).replace(/[^0-9.]/g, "")) : NaN;
 
     if (!inTime || !outTime || isNaN(hrs)) {
       // Query employee's branch shift configuration
@@ -284,7 +292,7 @@ router.put("/:id", checkAttendanceWrite, async (req, res) => {
     } = req.body;
     const attDate   = attendance_date || date || new Date().toISOString().slice(0, 10);
     const attStatus = normalizeStatus(attendance_status || status || "present");
-    let hrs = parseFloat(String(total_hours || "8").replace(/[^0-9.]/g, ""));
+    let hrs = total_hours !== undefined && total_hours !== null && total_hours !== "" ? parseFloat(String(total_hours).replace(/[^0-9.]/g, "")) : 8;
     if (isNaN(hrs)) hrs = 8;
 
     const result = await pool.query(

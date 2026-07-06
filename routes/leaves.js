@@ -127,8 +127,16 @@ router.post("/", async (req, res) => {
     if (!employee_id || isNaN(parseInt(employee_id, 10))) {
       return res.status(400).json({ error: "Valid employee_id is required" });
     }
-    if (start_date && end_date && new Date(start_date) > new Date(end_date)) {
-      return res.status(400).json({ error: "End date cannot be earlier than start date" });
+    if (start_date && end_date) {
+      if (isNaN(new Date(start_date)) || isNaN(new Date(end_date))) {
+        return res.status(400).json({ error: "Invalid date format" });
+      }
+      if (new Date(start_date) > new Date(end_date)) {
+        return res.status(400).json({ error: "End date cannot be earlier than start date" });
+      }
+      if (leave_type === "Half Day" && start_date !== end_date) {
+        return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
+      }
     }
     const empId = parseInt(employee_id, 10);
     const roleCode = req.headers['x-user-role'];
@@ -184,21 +192,34 @@ router.put("/:id", async (req, res) => {
     const roleCode = req.headers['x-user-role'];
     const currentUserId = req.headers['x-user-id'];
 
-    if (['EMP', 'MS', 'SS'].includes(roleCode)) {
-      return res.status(403).json({ error: "Forbidden: Employees are not permitted to modify submitted leave requests." });
+    const isAdmin = !['EMP', 'MS', 'SS'].includes(roleCode);
+    const isOwner = currentUserId && Number(currentUserId) === Number(cur.employee_id);
+
+    if (!isAdmin) {
+      if (!isOwner || cur.status !== 'pending') {
+        return res.status(403).json({ error: "Forbidden: Employees can only modify their own pending leave requests." });
+      }
     }
 
     const body = req.body;
     const leave_type             = body.leave_type             ?? cur.leave_type;
-    const start_date             = body.start_date             ?? cur.start_date;
-    const end_date               = body.end_date               ?? cur.end_date;
+    const start_date             = (body.start_date === "" ? null : body.start_date) ?? cur.start_date;
+    const end_date               = (body.end_date === "" ? null : body.end_date) ?? cur.end_date;
     const reason                 = body.reason                 ?? cur.reason;
     const status                 = body.status                 ?? cur.status;
     const rejection_reason       = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
     const approved_checkout_time = "approved_checkout_time" in body ? body.approved_checkout_time : cur.approved_checkout_time;
 
-    if (start_date && end_date && new Date(start_date) > new Date(end_date)) {
-      return res.status(400).json({ error: "End date cannot be earlier than start date" });
+    if (start_date && end_date) {
+      if (isNaN(new Date(start_date)) || isNaN(new Date(end_date))) {
+        return res.status(400).json({ error: "Invalid date format" });
+      }
+      if (new Date(start_date) > new Date(end_date)) {
+        return res.status(400).json({ error: "End date cannot be earlier than start date" });
+      }
+      if (leave_type === "Half Day" && start_date !== end_date) {
+        return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
+      }
     }
 
     const result = await pool.query(
@@ -254,15 +275,13 @@ router.delete("/:id", async (req, res) => {
     const roleCode = req.headers['x-user-role'];
     const currentUserId = req.headers['x-user-id'];
 
-    if (['EMP', 'MS', 'SS'].includes(roleCode)) {
-      return res.status(403).json({ error: "Forbidden: Employees are not permitted to delete submitted leave requests." });
-    }
-
     const isAdmin = !['EMP', 'MS', 'SS'].includes(roleCode);
     const isOwner = currentUserId && Number(currentUserId) === Number(existing.rows[0].employee_id);
 
-    if (!isAdmin && !isOwner) {
-      return res.status(403).json({ error: "Forbidden: You do not have permission to delete this leave request." });
+    if (!isAdmin) {
+      if (!isOwner || existing.rows[0].status !== 'pending') {
+        return res.status(403).json({ error: "Forbidden: Employees can only delete their own pending leave requests." });
+      }
     }
 
     await pool.query("DELETE FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
