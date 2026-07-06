@@ -33,9 +33,10 @@ router.post('/login', async (req, res) => {
       employeeId: user.employee_id,
       name: `${user.first_name} ${user.last_name}`,
       roleCode: user.role_code,
-      roleName: user.designation || user.role_name,
-      orgId: user.organisation_id || 1,
-      branch_id: user.branch_id || 1
+      roleName: user.role_name || user.designation,
+      designation: user.designation || "",
+      orgId: user.organisation_id,
+      branch_id: user.branch_id
     });
 
   } catch (err) {

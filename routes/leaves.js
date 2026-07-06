@@ -45,17 +45,35 @@ router.get("/types", async (req, res) => {
   }
 });
 
-// ─── GET all ──────────────────────────────────────────────────────────────────
+// ─── GET all (Filtered by Tenant Isolation & Employee Ownership) ──────────────
 router.get("/", async (req, res) => {
+  const roleCode = req.headers['x-user-role'];
+  const orgId = req.headers['x-org-id'];
+  const currentUserId = req.headers['x-user-id'];
   try {
-    const result = await pool.query(`
+    let query = `
       SELECT lr.*,
         COALESCE(e.first_name || ' ' || e.last_name, 'Employee #' || lr.employee_id) AS employee_name
       FROM leave_request lr
       LEFT JOIN employee e ON lr.employee_id = e.employee_id
-      ORDER BY lr.leave_id DESC
-    `);
+      LEFT JOIN department d ON e.department_id = d.department_id
+      LEFT JOIN branch b ON d.branch_id = b.branch_id
+    `;
+    const params = [];
+    const whereClauses = [];
+    if (roleCode === 'EMP' && currentUserId) {
+      params.push(currentUserId);
+      whereClauses.push(`lr.employee_id = $${params.length}`);
+    } else if (roleCode !== 'PA' && orgId) {
+      params.push(orgId);
+      whereClauses.push(`(b.organisation_id = $${params.length} OR b.organisation_id IS NULL)`);
+    }
+    if (whereClauses.length > 0) {
+      query += ` WHERE ` + whereClauses.join(' AND ');
+    }
+    query += ` ORDER BY lr.leave_id DESC`;
 
+    const result = await pool.query(query, params);
     const formatted = result.rows.map((row) => ({
       ...row,
       start_date: row.start_date ? new Date(row.start_date).toISOString().slice(0, 10) : "",
@@ -77,6 +95,9 @@ router.get("/", async (req, res) => {
 router.get("/halfday-today/:employeeId", async (req, res) => {
   try {
     const { employeeId } = req.params;
+    if (!employeeId || isNaN(parseInt(employeeId, 10))) {
+      return res.status(400).json({ error: "Valid employeeId is required" });
+    }
     const result = await pool.query(
       `SELECT *,
          CASE WHEN approved_checkout_time IS NOT NULL 
@@ -90,7 +111,7 @@ router.get("/halfday-today/:employeeId", async (req, res) => {
          AND start_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
          AND end_date   >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
        LIMIT 1`,
-      [employeeId]
+      [parseInt(employeeId, 10)]
     );
     res.json(result.rows[0] || null);
   } catch (err) {
@@ -103,7 +124,19 @@ router.get("/halfday-today/:employeeId", async (req, res) => {
 router.post("/", async (req, res) => {
   try {
     const { employee_id, leave_type, start_date, end_date, reason, status } = req.body;
-    const empId = parseInt(employee_id || 1, 10);
+    if (!employee_id || isNaN(parseInt(employee_id, 10))) {
+      return res.status(400).json({ error: "Valid employee_id is required" });
+    }
+    if (start_date && end_date && new Date(start_date) > new Date(end_date)) {
+      return res.status(400).json({ error: "End date cannot be earlier than start date" });
+    }
+    const empId = parseInt(employee_id, 10);
+    const roleCode = req.headers['x-user-role'];
+    const currentUserId = req.headers['x-user-id'];
+    if (currentUserId && Number(currentUserId) !== empId) {
+      return res.status(403).json({ error: "Forbidden: Submitting leave requests on behalf of other employees is not permitted. You may only apply for your own leave." });
+    }
+
     const today = new Date().toISOString().slice(0, 10);
     const result = await pool.query(
       `INSERT INTO leave_request
@@ -135,18 +168,27 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid leave ID is required" });
+    }
 
     // Fetch existing record so we don't accidentally overwrite unchanged fields
     const existing = await pool.query(
       "SELECT * FROM leave_request WHERE leave_id = $1",
-      [id]
+      [parseInt(id, 10)]
     );
     if (!existing.rows[0]) {
       return res.status(404).json({ error: "Leave request not found" });
     }
     const cur = existing.rows[0];
-    const body = req.body;
+    const roleCode = req.headers['x-user-role'];
+    const currentUserId = req.headers['x-user-id'];
 
+    if (['EMP', 'MS', 'SS'].includes(roleCode)) {
+      return res.status(403).json({ error: "Forbidden: Employees are not permitted to modify submitted leave requests." });
+    }
+
+    const body = req.body;
     const leave_type             = body.leave_type             ?? cur.leave_type;
     const start_date             = body.start_date             ?? cur.start_date;
     const end_date               = body.end_date               ?? cur.end_date;
@@ -154,6 +196,10 @@ router.put("/:id", async (req, res) => {
     const status                 = body.status                 ?? cur.status;
     const rejection_reason       = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
     const approved_checkout_time = "approved_checkout_time" in body ? body.approved_checkout_time : cur.approved_checkout_time;
+
+    if (start_date && end_date && new Date(start_date) > new Date(end_date)) {
+      return res.status(400).json({ error: "End date cannot be earlier than start date" });
+    }
 
     const result = await pool.query(
       `UPDATE leave_request
@@ -174,7 +220,7 @@ router.put("/:id", async (req, res) => {
         status,
         rejection_reason || null,
         approved_checkout_time || null,
-        id,
+        parseInt(id, 10),
       ]
     );
 
@@ -193,11 +239,33 @@ router.put("/:id", async (req, res) => {
   }
 });
 
-// ─── DELETE (frontend enforces: only the requester can call this) ─────────────
+// ─── DELETE (Secure: only requester or admin can delete) ──────────────────────
 router.delete("/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await pool.query("DELETE FROM leave_request WHERE leave_id = $1", [id]);
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid leave ID is required" });
+    }
+    const existing = await pool.query("SELECT employee_id, status FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
+    if (!existing.rows[0]) {
+      return res.status(404).json({ error: "Leave request not found" });
+    }
+    
+    const roleCode = req.headers['x-user-role'];
+    const currentUserId = req.headers['x-user-id'];
+
+    if (['EMP', 'MS', 'SS'].includes(roleCode)) {
+      return res.status(403).json({ error: "Forbidden: Employees are not permitted to delete submitted leave requests." });
+    }
+
+    const isAdmin = !['EMP', 'MS', 'SS'].includes(roleCode);
+    const isOwner = currentUserId && Number(currentUserId) === Number(existing.rows[0].employee_id);
+
+    if (!isAdmin && !isOwner) {
+      return res.status(403).json({ error: "Forbidden: You do not have permission to delete this leave request." });
+    }
+
+    await pool.query("DELETE FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
     res.json({ message: "Leave request deleted" });
   } catch (err) {
     console.error(err);
