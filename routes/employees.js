@@ -139,6 +139,15 @@ router.post("/", checkAdminOrHR, async (req, res) => {
       return res.status(400).json({ error: "Salary cannot be negative" });
     }
 
+    // Auto-sync sequence with max(employee_id) to prevent duplicate key constraint violations after manual data seeding
+    await pool.query(
+      `SELECT setval(
+         COALESCE(pg_get_serial_sequence('employee', 'employee_id'), 'employee_employee_id_seq'),
+         GREATEST(COALESCE((SELECT MAX(employee_id) FROM employee), 0) + 1, 1),
+         false
+       );`
+    ).catch(e => console.warn("Sequence sync note:", e.message));
+
     const result = await pool.query(
       `INSERT INTO employee 
         (first_name, last_name, email, phone, designation, salary, joining_date, status, department_id, role_id, manager_id, password_hash)

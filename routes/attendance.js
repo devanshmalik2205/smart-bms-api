@@ -337,4 +337,99 @@ router.delete("/:id", checkAttendanceWrite, async (req, res) => {
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════════
+//  BIOMETRIC FINGERPRINT SCANNER INTEGRATION
+// ═══════════════════════════════════════════════════════════════════════════════
+const biometricService = require("../services/biometricService");
+
+// ─── GET biometric scanner hardware status ────────────────────────────────────
+router.get("/biometric/status", async (req, res) => {
+  try {
+    const status = await biometricService.getScannerStatus();
+    res.json(status);
+  } catch (err) {
+    console.error("Biometric status check failed:", err);
+    res.status(500).json({
+      connected: false,
+      error: "Failed to query biometric scanner status: " + err.message,
+      fallbackMode: "GPS_ONLY",
+    });
+  }
+});
+
+// ─── POST enroll fingerprint for an employee ──────────────────────────────────
+router.post("/biometric/enroll", async (req, res) => {
+  try {
+    const { employee_id, finger_position } = req.body;
+    if (!employee_id) {
+      return res.status(400).json({ error: "employee_id is required" });
+    }
+
+    const result = await biometricService.enrollFingerprint(
+      parseInt(employee_id, 10),
+      finger_position || "RIGHT_INDEX"
+    );
+
+    if (!result.success) {
+      return res.status(503).json(result);
+    }
+    res.status(201).json(result);
+  } catch (err) {
+    console.error("Biometric enrollment failed:", err);
+    res.status(500).json({
+      success: false,
+      error: "ENROLLMENT_ERROR",
+      message: "Internal error during fingerprint enrollment: " + err.message,
+    });
+  }
+});
+
+// ─── POST verify fingerprint for check-in ─────────────────────────────────────
+router.post("/biometric/verify", async (req, res) => {
+  try {
+    const { employee_id } = req.body;
+    if (!employee_id) {
+      return res.status(400).json({ error: "employee_id is required" });
+    }
+
+    const result = await biometricService.verifyFingerprint(parseInt(employee_id, 10));
+
+    if (result.error === "SCANNER_NOT_CONNECTED") {
+      // Return 200 with fallback info (scanner offline is expected in GPS-only mode)
+      return res.json(result);
+    }
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    res.json(result);
+  } catch (err) {
+    console.error("Biometric verification failed:", err);
+    res.status(500).json({
+      success: false,
+      verified: false,
+      error: "VERIFICATION_ERROR",
+      message: "Internal error during fingerprint verification: " + err.message,
+    });
+  }
+});
+
+// ─── GET enrollment status for an employee ────────────────────────────────────
+router.get("/biometric/enrollment/:employeeId", async (req, res) => {
+  try {
+    const { employeeId } = req.params;
+    if (!employeeId || isNaN(parseInt(employeeId, 10))) {
+      return res.status(400).json({ error: "Valid employee_id is required" });
+    }
+
+    const result = await biometricService.getEnrollmentStatus(parseInt(employeeId, 10));
+    res.json(result);
+  } catch (err) {
+    console.error("Enrollment status check failed:", err);
+    res.status(500).json({
+      enrolled: false,
+      error: "Failed to fetch enrollment status: " + err.message,
+    });
+  }
+});
+
 module.exports = router;
