@@ -2,12 +2,11 @@ const express = require('express');
 const pool = require('../db/connection');
 const router = express.Router();
 
-// GET /api/utility-consumption/dashboard - Fetch analytics for the dashboard
+// GET /api/utility-consumption/dashboard
 router.get('/dashboard', async (req, res) => {
     try {
         const { orgId, buildingId } = req.query;
         
-        // Select updated schema columns
         let utilityQuery = `
             SELECT 
                 u.utility_id, u.building_id, u.month, 
@@ -34,35 +33,9 @@ router.get('/dashboard', async (req, res) => {
         }
 
         utilityQuery += ` ORDER BY u.month ASC`;
-
         const utilityRes = await pool.query(utilityQuery, queryParams);
 
-        // Fetch top energy-consuming assets (mocking energy correlation)
-        let equipmentQuery = `
-            SELECT a.asset_id, a.asset_name as name, a.asset_type, a.serial_number
-            FROM asset a
-            JOIN room r ON a.room_id = r.room_id
-            JOIN floor f ON r.floor_id = f.floor_id
-            JOIN building b ON f.building_id = b.building_id
-            JOIN branch br ON b.branch_id = br.branch_id
-            WHERE a.status = 'active'
-        `;
-        let eqParams = [];
-
-        if (orgId && orgId !== 'all') {
-            eqParams.push(orgId);
-            equipmentQuery += ` AND br.organisation_id = $${eqParams.length}`;
-        }
-
-        if (buildingId && buildingId !== 'all') {
-             eqParams.push(buildingId);
-             equipmentQuery += ` AND b.building_id = $${eqParams.length}`;
-        }
-
-        equipmentQuery += ` LIMIT 5`;
-        const equipmentRes = await pool.query(equipmentQuery, eqParams);
-
-        // Fetch available buildings for the dropdown filters
+        // Fetch available buildings for the dropdown filters and add-form
         let buildingsQuery = `
             SELECT b.building_id, b.building_name, br.organisation_id, o.organisation_name
             FROM building b
@@ -75,19 +48,54 @@ router.get('/dashboard', async (req, res) => {
             buildingsQuery += ` WHERE br.organisation_id = $${bldgParams.length}`;
         }
         const availableBuildingsRes = await pool.query(buildingsQuery, bldgParams);
-
-        // Fetch organizations for PA role filtering
         const orgsRes = await pool.query(`SELECT organisation_id, organisation_name FROM organisation`);
 
         res.json({
             consumption: utilityRes.rows,
-            equipment: equipmentRes.rows,
             buildings: availableBuildingsRes.rows,
             organizations: orgsRes.rows
         });
     } catch (err) {
         console.error('Error fetching utility data:', err);
         res.status(500).json({ error: 'Server error fetching utility data' });
+    }
+});
+
+// POST /api/utility-consumption - Add new consumption data
+router.post('/', async (req, res) => {
+    try {
+        const { 
+            building_id, month, electricity_kwh, water_kl, gas_m3, 
+            total_cost, peak_demand_kw, renewable_energy_kwh, co2_emission 
+        } = req.body;
+
+        // Auto-distribute cost if exact breakdown isn't provided (for UX simplicity)
+        const eCost = Number(total_cost) * 0.70;
+        const wCost = Number(total_cost) * 0.15;
+        const gCost = Number(total_cost) * 0.15;
+
+        const insertQuery = `
+            INSERT INTO utility_consumption (
+                building_id, month, electricity_kwh, water_kl, gas_m3, 
+                cost, total_cost, electricity_cost, water_cost, gas_cost,
+                peak_demand_kw, renewable_energy_kwh, co2_emission, occupancy_avg
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            RETURNING *
+        `;
+
+        const result = await pool.query(insertQuery, [
+            building_id, `${month}-01`, electricity_kwh || 0, water_kl || 0, gas_m3 || 0, 
+            total_cost || 0, total_cost || 0, eCost, wCost, gCost,
+            peak_demand_kw || 0, renewable_energy_kwh || 0, co2_emission || 0, 500
+        ]);
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        console.error('Error adding utility data:', err);
+        if (err.code === '23505') {
+            return res.status(409).json({ error: 'Data for this month and building already exists.' });
+        }
+        res.status(500).json({ error: 'Failed to add utility consumption data.' });
     }
 });
 
