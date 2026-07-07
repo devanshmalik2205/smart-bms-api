@@ -25,7 +25,8 @@ const leaveRoute = require("./routes/leaves");
 const attendanceRoute = require("./routes/attendance");
 const payrollRoute = require("./routes/payroll");
 const knowledgeBaseRoute = require("./routes/knowledgeBase");
-const assetRoute = require("./routes/asset"); // <-- Added Asset Route
+const assetRoute = require("./routes/asset");
+const utilityRoute = require("./routes/utility");
 
 const app = express();
 const server = http.createServer(app);
@@ -74,7 +75,8 @@ app.use("/api/leaves", leaveRoute);
 app.use("/api/attendance", attendanceRoute);
 app.use("/api/payroll", payrollRoute);
 app.use("/api/knowledge-base", knowledgeBaseRoute);
-app.use("/api/assets", assetRoute); // <-- Registered Asset Route
+app.use("/api/assets", assetRoute);
+app.use("/api/utility-consumption", utilityRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {
