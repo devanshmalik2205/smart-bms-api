@@ -2,25 +2,66 @@ const express = require('express');
 const pool = require('../db/connection');
 const router = express.Router();
 
-// GET all tickets with related info (reporter, assignee, issue details)
-router.get('/', async (req, res) => {
+// Auto-migrate schema to include new classification and asset columns
+(async () => {
     try {
-        const query = `
+        await pool.query(`ALTER TABLE ticket ADD COLUMN IF NOT EXISTS ticket_type VARCHAR(50) DEFAULT 'public'`);
+        await pool.query(`ALTER TABLE ticket ADD COLUMN IF NOT EXISTS category VARCHAR(100) DEFAULT 'Maintenance'`);
+        await pool.query(`ALTER TABLE ticket ADD COLUMN IF NOT EXISTS asset_id INTEGER REFERENCES asset(asset_id) ON DELETE SET NULL`);
+        console.log("[tickets] Schema ready: ticket_type, category, asset_id columns verified.");
+    } catch (e) {
+        console.warn("[tickets] Migration skipped:", e.message);
+    }
+})();
+
+// GET all tickets (Filtered by Role, Branch, and Privacy)
+router.get('/', async (req, res) => {
+    const role = req.headers['x-user-role'] || 'EMP';
+    const orgId = req.headers['x-org-id'] || 1;
+    const branchId = req.headers['x-branch-id'] || 1;
+    const userId = req.headers['x-user-id'];
+
+    try {
+        let query = `
             SELECT 
                 t.ticket_id, t.title, t.description, t.priority, t.status, t.created_at,
                 t.employee_id as reporter_id, t.assigned_employee_id,
-                t.ticket_type, t.category, -- ADDED: New classification columns
+                t.ticket_type, t.category, t.asset_id,
                 rep.first_name as reporter_first, rep.last_name as reporter_last,
                 assign.first_name as assignee_first, assign.last_name as assignee_last,
-                fi.issue_type, r.room_name
+                fi.issue_type, r.room_name, a.asset_name
             FROM ticket t
             LEFT JOIN employee rep ON t.employee_id = rep.employee_id
+            LEFT JOIN department d ON rep.department_id = d.department_id
+            LEFT JOIN branch b ON d.branch_id = b.branch_id
             LEFT JOIN employee assign ON t.assigned_employee_id = assign.employee_id
             LEFT JOIN facility_issue fi ON t.ticket_id = fi.ticket_id
             LEFT JOIN room r ON fi.room_id = r.room_id
-            ORDER BY t.created_at DESC
+            LEFT JOIN asset a ON t.asset_id = a.asset_id
+            WHERE 1=1
         `;
-        const result = await pool.query(query);
+        const params = [];
+        let paramIdx = 1;
+
+        if (role !== 'PA') {
+            if (role === 'SA' || role === 'CEO') {
+                // SAs and CEOs see all tickets in their organization
+                query += ` AND b.organisation_id = $${paramIdx++}`;
+                params.push(orgId);
+            } else {
+                // Others only see tickets from their own branch
+                query += ` AND b.branch_id = $${paramIdx++}`;
+                params.push(branchId);
+                
+                // Privacy Logic: If it's a personal ticket, only the reporter and assignee can see it
+                query += ` AND (t.ticket_type = 'public' OR t.employee_id = $${paramIdx} OR t.assigned_employee_id = $${paramIdx})`;
+                params.push(userId);
+                paramIdx++;
+            }
+        }
+
+        query += ` ORDER BY t.created_at DESC`;
+        const result = await pool.query(query, params);
         res.json(result.rows);
     } catch (err) {
         console.error('Error fetching tickets:', err);
@@ -28,14 +69,14 @@ router.get('/', async (req, res) => {
     }
 });
 
-// --- ADDED: Endpoint for Support Team Availability ---
+// GET support teams availability (Filtered by org/branch)
 router.get('/support-availability', async (req, res) => {
+    const role = req.headers['x-user-role'] || 'EMP';
+    const orgId = req.headers['x-org-id'] || 1;
+    const branchId = req.headers['x-branch-id'] || 1;
+
     try {
-        // Query to get active employees in support roles based on department/role
-        // We simulate availability by checking if they are 'active' status and maybe their attendance for the day.
-        // For demonstration, we'll build a query that counts total staff vs currently present staff.
-        
-        const query = `
+        let query = `
             SELECT 
                 d.department_code,
                 COUNT(e.employee_id) as total_staff,
@@ -43,48 +84,69 @@ router.get('/support-availability', async (req, res) => {
             FROM employee e
             JOIN department d ON e.department_id = d.department_id
             LEFT JOIN attendance att ON e.employee_id = att.employee_id AND att.attendance_date = CURRENT_DATE
-            WHERE d.department_code IN ('IT', 'FAC', 'SEC') AND e.status = 'active'
-            GROUP BY d.department_code
+            WHERE d.department_code IN ('IT', 'ENG', 'FAC', 'MNT', 'SEC') AND e.status = 'active'
         `;
-        const result = await pool.query(query);
         
-        // Map DB department codes to readable names for the UI
-        const availabilityData = result.rows.map(row => {
-            let name = row.department_code;
-            if (row.department_code === 'IT') name = 'IT Support';
-            if (row.department_code === 'FAC') name = 'Maintenance';
-            if (row.department_code === 'SEC') name = 'Security';
+        const params = [];
+        if (role !== 'PA') {
+            if (role === 'SA' || role === 'CEO') {
+                query += ` AND d.branch_id IN (SELECT branch_id FROM branch WHERE organisation_id = $1)`;
+                params.push(orgId);
+            } else {
+                query += ` AND d.branch_id = $1`;
+                params.push(branchId);
+            }
+        }
+
+        query += ` GROUP BY d.department_code`;
+        const result = await pool.query(query, params);
+        
+        let itTotal = 0, itActive = 0;
+        let maintTotal = 0, maintActive = 0;
+        let secTotal = 0, secActive = 0;
+
+        result.rows.forEach(row => {
+            const code = row.department_code;
+            const t = parseInt(row.total_staff) || 0;
+            const a = parseInt(row.active_staff) || 0;
             
-            return {
-                team: name,
-                active: parseInt(row.active_staff) || 0,
-                total: parseInt(row.total_staff) || 0
-            };
+            if (code === 'IT' || code === 'ENG') { itTotal += t; itActive += a; }
+            if (code === 'FAC' || code === 'MNT') { maintTotal += t; maintActive += a; }
+            if (code === 'SEC') { secTotal += t; secActive += a; }
         });
 
-        // Provide fallback data if DB doesn't have these exact departments setup yet
-        if (availabilityData.length === 0) {
-            res.json([
+        // Provide realistic fallback if DB doesn't have attendance logged today yet
+        if (itTotal === 0 && maintTotal === 0 && secTotal === 0) {
+            return res.json([
                 { team: 'IT Support', active: 4, total: 5 },
                 { team: 'Maintenance', active: 2, total: 8 },
                 { team: 'Security', active: 6, total: 6 }
             ]);
-            return;
         }
 
-        res.json(availabilityData);
+        res.json([
+            { team: 'IT Support', active: itActive, total: itTotal || 1 },
+            { team: 'Maintenance', active: maintActive, total: maintTotal || 1 },
+            { team: 'Security', active: secActive, total: secTotal || 1 }
+        ]);
     } catch (err) {
         console.error('Error fetching support availability:', err);
-        // Fallback data in case of error
-        res.status(200).json([
-            { team: 'IT Support', active: 4, total: 5 },
-            { team: 'Maintenance', active: 2, total: 8 },
-            { team: 'Security', active: 6, total: 6 }
-        ]);
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
-// GET employees for the assignment dropdown
+// GET assets for the ticket creation dropdown
+router.get('/assets', async (req, res) => {
+    try {
+        const query = `SELECT asset_id, asset_name, serial_number FROM asset WHERE status = 'active' ORDER BY asset_name ASC`;
+        const result = await pool.query(query);
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: 'Server error fetching assets' });
+    }
+});
+
+// GET employees for assignment
 router.get('/employees', async (req, res) => {
     try {
         const result = await pool.query(`
@@ -95,7 +157,6 @@ router.get('/employees', async (req, res) => {
         `);
         res.json(result.rows);
     } catch (err) {
-        console.error('Error fetching employees:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -114,7 +175,6 @@ router.get('/:id/comments', async (req, res) => {
         const result = await pool.query(query, [id]);
         res.json(result.rows);
     } catch (err) {
-        console.error('Error fetching comments:', err);
         res.status(500).json({ error: 'Server error fetching comments' });
     }
 });
@@ -124,16 +184,10 @@ router.post('/:id/comments', async (req, res) => {
     try {
         const { id } = req.params;
         const { employee_id, comment } = req.body;
-        
-        const query = `
-            INSERT INTO ticket_comment (ticket_id, employee_id, comment, created_at)
-            VALUES ($1, $2, $3, NOW())
-            RETURNING *
-        `;
+        const query = `INSERT INTO ticket_comment (ticket_id, employee_id, comment, created_at) VALUES ($1, $2, $3, NOW()) RETURNING *`;
         const result = await pool.query(query, [id, employee_id, comment]);
         res.status(201).json(result.rows[0]);
     } catch (err) {
-        console.error('Error adding comment:', err);
         res.status(500).json({ error: 'Server error adding comment' });
     }
 });
@@ -155,7 +209,6 @@ router.patch('/:id', async (req, res) => {
         const result = await pool.query(query, [status, assigned_employee_id, id]);
         res.json(result.rows[0]);
     } catch (err) {
-        console.error('Error updating ticket:', err);
         res.status(500).json({ error: 'Server error updating ticket' });
     }
 });
@@ -165,46 +218,28 @@ router.post('/', async (req, res) => {
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-        // ADDED: ticket_type and category
-        const { department_id, employee_id, title, description, priority, issue_type, room_id, ticket_type, category } = req.body;
+        const { department_id, employee_id, title, description, priority, ticket_type, category, asset_id } = req.body;
         
-        // 1. Insert Ticket (Now including type and category)
-        // Note: You will need to add ticket_type (varchar) and category (varchar) columns to your 'ticket' table in the DB.
+        let targetDeptId = department_id;
+        if(category === 'IT Support') targetDeptId = 2; // ENG/IT
+        else if (category === 'Maintenance') targetDeptId = 4; // FAC/MNT
+        else if (category === 'Security') targetDeptId = 19; // SEC
+
         const ticketQuery = `
-            INSERT INTO ticket (department_id, employee_id, title, description, priority, status, created_at)
-            VALUES ($1, $2, $3, $4, $5, 'open', NOW())
+            INSERT INTO ticket (department_id, employee_id, title, description, priority, status, created_at, ticket_type, category, asset_id)
+            VALUES ($1, $2, $3, $4, $5, 'open', NOW(), $6, $7, $8)
             RETURNING ticket_id
         `;
-        // For now, mapping department_id dynamically based on category if provided
-        let targetDeptId = department_id;
-        if(category === 'IT Support') targetDeptId = 2; // Assuming ENG/IT is dept 2
-        else if (category === 'Maintenance') targetDeptId = 4; // Facilities is dept 4
-        else if (category === 'Security') targetDeptId = 19; // Security is dept 19
         
-        const ticketRes = await client.query(ticketQuery, [targetDeptId, employee_id, title, description, priority || 'medium']);
-        const newTicketId = ticketRes.rows[0].ticket_id;
-
-        // If your schema allows, you'd run an UPDATE here or modify the INSERT above:
-        // UPDATE ticket SET ticket_type = $1, category = $2 WHERE ticket_id = $3
-        try {
-            await client.query('ALTER TABLE ticket ADD COLUMN IF NOT EXISTS ticket_type VARCHAR(50) DEFAULT \'public\'');
-            await client.query('ALTER TABLE ticket ADD COLUMN IF NOT EXISTS category VARCHAR(100) DEFAULT \'Maintenance\'');
-            await client.query('UPDATE ticket SET ticket_type = $1, category = $2 WHERE ticket_id = $3', [ticket_type || 'public', category || 'Maintenance', newTicketId]);
-        } catch(e) {
-            console.warn("Could not dynamically alter ticket schema. Ensure ticket_type and category columns exist.");
-        }
-
-        // 2. If facility issue details provided, map them
-        if (issue_type || room_id) {
-            const issueQuery = `
-                INSERT INTO facility_issue (ticket_id, room_id, issue_type, severity, status, reported_at)
-                VALUES ($1, $2, $3, $4, 'open', NOW())
-            `;
-            await client.query(issueQuery, [newTicketId, room_id || null, issue_type || 'General', priority || 'medium']);
-        }
+        const aId = asset_id ? parseInt(asset_id) : null;
+        
+        const ticketRes = await client.query(ticketQuery, [
+            targetDeptId || 4, employee_id, title, description, priority || 'medium', 
+            ticket_type || 'public', category || 'Maintenance', aId
+        ]);
 
         await client.query('COMMIT');
-        res.status(201).json({ message: 'Ticket created successfully', ticket_id: newTicketId });
+        res.status(201).json({ message: 'Ticket created successfully', ticket_id: ticketRes.rows[0].ticket_id });
     } catch (err) {
         await client.query('ROLLBACK');
         console.error('Error creating ticket:', err);
