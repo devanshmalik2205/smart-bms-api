@@ -27,6 +27,7 @@ const payrollRoute = require("./routes/payroll");
 const knowledgeBaseRoute = require("./routes/knowledgeBase");
 const assetRoute = require("./routes/asset");
 const utilityRoute = require("./routes/utility");
+const visitorRoute = require("./routes/visitor");
 
 const app = express();
 const server = http.createServer(app);
@@ -77,6 +78,7 @@ app.use("/api/payroll", payrollRoute);
 app.use("/api/knowledge-base", knowledgeBaseRoute);
 app.use("/api/assets", assetRoute);
 app.use("/api/utility-consumption", utilityRoute);
+app.use("/api/visitors", visitorRoute); // 10th authorized feature: Visitor Management System
 
 // Test Route
 app.get("/hello", (req, res) => {

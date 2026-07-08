@@ -222,6 +222,7 @@ router.post("/", checkRbacWritePermission, async (req, res) => {
       "Attendance Management",
       "Leave Management",
       "Payroll Management",
+      "Visitor Management",
     ];
     for (const fn of features) {
       await pool.query(
