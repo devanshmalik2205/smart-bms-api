@@ -21,10 +21,10 @@ const normalizeStatus = (val) => {
     return st;
   }
   if (st === "halfday" || st === "half day" || st === "half_day" || st === "half") {
-    return "half day";
+    return "half_day";
   }
   if (st === "onleave" || st === "on leave" || st === "on_leave" || st === "leave") {
-    return "on leave";
+    return "on_leave";
   }
   return st;
 };
@@ -130,7 +130,7 @@ router.put("/checkout/:id", async (req, res) => {
     const checkOutTime = nowResult.rows[0].ist_time;
     const checkInTime = String(current.rows[0].check_in_time).slice(0, 5);
     const totalHours = calcHoursBetween(checkInTime, checkOutTime);
-    const status = (is_half_day === true || is_half_day === "true") ? "half day" : "present";
+    const status = (is_half_day === true || is_half_day === "true") ? "half_day" : "present";
 
     const result = await pool.query(
       `UPDATE attendance
