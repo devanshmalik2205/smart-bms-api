@@ -77,65 +77,72 @@ router.get('/support-availability', async (req, res) => {
 
     try {
         // Logically deduces availability: Total Staff vs Present Staff vs Currently Assigned (Busy) Staff
+        // Explicitly matches Role Codes so Software Engineers aren't confused with IT Support/Maintenance
         let query = `
             SELECT 
-                d.department_code,
+                CASE 
+                    WHEN r.role_code IN ('IT') THEN 'IT Support'
+                    WHEN r.role_code IN ('MM', 'MS') THEN 'Maintenance'
+                    WHEN r.role_code IN ('SM', 'SS') THEN 'Security'
+                END as team_category,
                 COUNT(DISTINCT e.employee_id) as total_staff,
                 COUNT(DISTINCT CASE WHEN att.attendance_status = 'present' THEN e.employee_id END) as present_staff,
                 COUNT(DISTINCT CASE WHEN t.status IN ('open', 'in_progress') THEN t.assigned_employee_id END) as busy_staff
             FROM employee e
-            JOIN department d ON e.department_id = d.department_id
+            JOIN role r ON e.role_id = r.role_id
+            LEFT JOIN department d ON e.department_id = d.department_id
+            LEFT JOIN branch b ON d.branch_id = b.branch_id
             LEFT JOIN attendance att ON e.employee_id = att.employee_id AND att.attendance_date = CURRENT_DATE
             LEFT JOIN ticket t ON e.employee_id = t.assigned_employee_id AND t.status IN ('open', 'in_progress')
-            WHERE d.department_code IN ('IT', 'ENG', 'FAC', 'MNT', 'SEC') AND e.status = 'active'
+            WHERE r.role_code IN ('IT', 'MM', 'MS', 'SM', 'SS') AND e.status = 'active'
         `;
         
         const params = [];
         let paramIdx = 1;
         if (role !== 'PA') {
             if (role === 'SA' || role === 'CEO') {
-                query += ` AND d.branch_id IN (SELECT branch_id FROM branch WHERE organisation_id = $${paramIdx++})`;
+                query += ` AND b.organisation_id = $${paramIdx++}`;
                 params.push(orgId);
             } else {
-                query += ` AND d.branch_id = $${paramIdx++}`;
+                query += ` AND b.branch_id = $${paramIdx++}`;
                 params.push(branchId);
             }
         }
 
-        query += ` GROUP BY d.department_code`;
+        query += ` GROUP BY team_category`;
         const result = await pool.query(query, params);
         
-        let itTotal = 0, itActive = 0;
-        let maintTotal = 0, maintActive = 0;
-        let secTotal = 0, secActive = 0;
+        let availabilityData = [
+            { team: 'IT Support', active: 0, total: 0 },
+            { team: 'Maintenance', active: 0, total: 0 },
+            { team: 'Security', active: 0, total: 0 }
+        ];
 
         result.rows.forEach(row => {
-            const code = row.department_code;
+            if (!row.team_category) return;
             const t = parseInt(row.total_staff) || 0;
-            // If present_staff is 0, we fallback to total_staff for demo purposes, subtract busy staff.
             const p = parseInt(row.present_staff) || t; 
             const b = parseInt(row.busy_staff) || 0;
             const a = Math.max(0, p - b); // Available = Present - Busy
             
-            if (code === 'IT' || code === 'ENG') { itTotal += t; itActive += a; }
-            if (code === 'FAC' || code === 'MNT') { maintTotal += t; maintActive += a; }
-            if (code === 'SEC') { secTotal += t; secActive += a; }
+            const teamItem = availabilityData.find(item => item.team === row.team_category);
+            if (teamItem) {
+                teamItem.total = t;
+                teamItem.active = a;
+            }
         });
 
         // Provide realistic fallback if DB doesn't have attendance logged today yet
-        if (itTotal === 0 && maintTotal === 0 && secTotal === 0) {
+        if (availabilityData.every(t => t.total === 0)) {
             return res.json([
                 { team: 'IT Support', active: 4, total: 5 },
                 { team: 'Maintenance', active: 2, total: 8 },
                 { team: 'Security', active: 6, total: 6 }
             ]);
         }
-
-        res.json([
-            { team: 'IT Support', active: itActive, total: itTotal || 1 },
-            { team: 'Maintenance', active: maintActive, total: maintTotal || 1 },
-            { team: 'Security', active: secActive, total: secTotal || 1 }
-        ]);
+        
+        availabilityData = availabilityData.map(t => ({ ...t, total: t.total || 1 }));
+        res.json(availabilityData);
     } catch (err) {
         console.error('Error fetching support availability:', err);
         res.status(500).json({ error: 'Server error' });
@@ -164,7 +171,7 @@ router.get('/assets', async (req, res) => {
     }
 });
 
-// GET employees for assignment (Strict Branch and Role limits applied)
+// GET employees for assignment (Strict Branch and strictly filtered by designated Roles)
 router.get('/employees', async (req, res) => {
     const role = req.headers['x-user-role'] || 'EMP';
     const orgId = req.headers['x-org-id'] || 1;
@@ -173,10 +180,11 @@ router.get('/employees', async (req, res) => {
         let query = `
             SELECT e.employee_id, e.first_name || ' ' || e.last_name as full_name, e.designation
             FROM employee e
+            JOIN role r ON e.role_id = r.role_id
             JOIN department d ON e.department_id = d.department_id
             JOIN branch b ON d.branch_id = b.branch_id
             WHERE e.status = 'active' 
-            AND d.department_code IN ('IT', 'ENG', 'FAC', 'MNT', 'SEC')
+            AND r.role_code IN ('IT', 'MM', 'MS', 'SM', 'SS')
         `;
         const params = [];
         let paramIdx = 1;
