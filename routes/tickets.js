@@ -53,7 +53,7 @@ router.get('/', async (req, res) => {
                 query += ` AND b.branch_id = $${paramIdx++}`;
                 params.push(branchId);
                 
-                // Privacy Logic: If it's a personal ticket, only the reporter and assignee can see it
+                // Privacy Logic: Public is visible to branch, Personal is strictly private to reporter/assignee
                 query += ` AND (t.ticket_type = 'public' OR t.employee_id = $${paramIdx} OR t.assigned_employee_id = $${paramIdx})`;
                 params.push(userId);
                 paramIdx++;
@@ -69,31 +69,35 @@ router.get('/', async (req, res) => {
     }
 });
 
-// GET support teams availability (Filtered by org/branch)
+// GET support teams availability (Filtered by org/branch, updates logically with workload)
 router.get('/support-availability', async (req, res) => {
     const role = req.headers['x-user-role'] || 'EMP';
     const orgId = req.headers['x-org-id'] || 1;
     const branchId = req.headers['x-branch-id'] || 1;
 
     try {
+        // Logically deduces availability: Total Staff vs Present Staff vs Currently Assigned (Busy) Staff
         let query = `
             SELECT 
                 d.department_code,
-                COUNT(e.employee_id) as total_staff,
-                SUM(CASE WHEN att.attendance_status = 'present' THEN 1 ELSE 0 END) as active_staff
+                COUNT(DISTINCT e.employee_id) as total_staff,
+                COUNT(DISTINCT CASE WHEN att.attendance_status = 'present' THEN e.employee_id END) as present_staff,
+                COUNT(DISTINCT CASE WHEN t.status IN ('open', 'in_progress') THEN t.assigned_employee_id END) as busy_staff
             FROM employee e
             JOIN department d ON e.department_id = d.department_id
             LEFT JOIN attendance att ON e.employee_id = att.employee_id AND att.attendance_date = CURRENT_DATE
+            LEFT JOIN ticket t ON e.employee_id = t.assigned_employee_id AND t.status IN ('open', 'in_progress')
             WHERE d.department_code IN ('IT', 'ENG', 'FAC', 'MNT', 'SEC') AND e.status = 'active'
         `;
         
         const params = [];
+        let paramIdx = 1;
         if (role !== 'PA') {
             if (role === 'SA' || role === 'CEO') {
-                query += ` AND d.branch_id IN (SELECT branch_id FROM branch WHERE organisation_id = $1)`;
+                query += ` AND d.branch_id IN (SELECT branch_id FROM branch WHERE organisation_id = $${paramIdx++})`;
                 params.push(orgId);
             } else {
-                query += ` AND d.branch_id = $1`;
+                query += ` AND d.branch_id = $${paramIdx++}`;
                 params.push(branchId);
             }
         }
@@ -108,7 +112,10 @@ router.get('/support-availability', async (req, res) => {
         result.rows.forEach(row => {
             const code = row.department_code;
             const t = parseInt(row.total_staff) || 0;
-            const a = parseInt(row.active_staff) || 0;
+            // If present_staff is 0, we fallback to total_staff for demo purposes, subtract busy staff.
+            const p = parseInt(row.present_staff) || t; 
+            const b = parseInt(row.busy_staff) || 0;
+            const a = Math.max(0, p - b); // Available = Present - Busy
             
             if (code === 'IT' || code === 'ENG') { itTotal += t; itActive += a; }
             if (code === 'FAC' || code === 'MNT') { maintTotal += t; maintActive += a; }
@@ -135,26 +142,57 @@ router.get('/support-availability', async (req, res) => {
     }
 });
 
-// GET assets for the ticket creation dropdown
+// GET assets for the ticket creation dropdown (Ensures employees only see their assets or public ones)
 router.get('/assets', async (req, res) => {
+    const role = req.headers['x-user-role'] || 'EMP';
+    const userId = req.headers['x-user-id'];
     try {
-        const query = `SELECT asset_id, asset_name, serial_number FROM asset WHERE status = 'active' ORDER BY asset_name ASC`;
-        const result = await pool.query(query);
+        let query = `SELECT asset_id, asset_name, serial_number FROM asset WHERE status = 'active'`;
+        const params = [];
+        
+        // Non-admin roles strictly only see their assigned assets OR unassigned/public room assets
+        if (role !== 'PA' && role !== 'SA' && role !== 'CEO') {
+            query += ` AND (assigned_employee_id = $1 OR assigned_employee_id IS NULL)`;
+            params.push(userId);
+        }
+        
+        query += ` ORDER BY asset_name ASC`;
+        const result = await pool.query(query, params);
         res.json(result.rows);
     } catch (err) {
         res.status(500).json({ error: 'Server error fetching assets' });
     }
 });
 
-// GET employees for assignment
+// GET employees for assignment (Strict Branch and Role limits applied)
 router.get('/employees', async (req, res) => {
+    const role = req.headers['x-user-role'] || 'EMP';
+    const orgId = req.headers['x-org-id'] || 1;
+    const branchId = req.headers['x-branch-id'] || 1;
     try {
-        const result = await pool.query(`
-            SELECT employee_id, first_name || ' ' || last_name as full_name, designation
-            FROM employee 
-            WHERE status = 'active'
-            ORDER BY first_name
-        `);
+        let query = `
+            SELECT e.employee_id, e.first_name || ' ' || e.last_name as full_name, e.designation
+            FROM employee e
+            JOIN department d ON e.department_id = d.department_id
+            JOIN branch b ON d.branch_id = b.branch_id
+            WHERE e.status = 'active' 
+            AND d.department_code IN ('IT', 'ENG', 'FAC', 'MNT', 'SEC')
+        `;
+        const params = [];
+        let paramIdx = 1;
+
+        if (role !== 'PA') {
+            if (role === 'SA' || role === 'CEO') {
+                query += ` AND b.organisation_id = $${paramIdx++}`;
+                params.push(orgId);
+            } else {
+                query += ` AND b.branch_id = $${paramIdx++}`;
+                params.push(branchId);
+            }
+        }
+
+        query += ` ORDER BY e.first_name ASC`;
+        const result = await pool.query(query, params);
         res.json(result.rows);
     } catch (err) {
         res.status(500).json({ error: 'Server error' });
