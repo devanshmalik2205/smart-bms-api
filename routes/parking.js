@@ -22,10 +22,12 @@ router.get('/', async (req, res) => {
 
 // CREATE parking slot
 router.post('/', async (req, res) => {
+console.log(req.body);
   const {
     parking_zone_id,
     slot_number,
     slot_type,
+    vehicle_category,
     status
   } = req.body;
 
@@ -37,17 +39,21 @@ router.post('/', async (req, res) => {
         parking_zone_id,
         slot_number,
         slot_type,
+        vehicle_category,
         status
       )
-      VALUES ($1,$2,$3,$4)
+      VALUES ($1,$2,$3,$4,$5)
       RETURNING *
       `,
-      [
-        parking_zone_id,
-        slot_number,
-        slot_type,
-        status
-      ]
+
+        [
+          parking_zone_id,
+          slot_number,
+          slot_type,
+          vehicle_category,
+          status
+        ]
+
     );
 
     res.status(201).json(result.rows[0]);
@@ -63,12 +69,13 @@ router.post('/', async (req, res) => {
 router.put('/:id', async (req, res) => {
   const { id } = req.params;
 
-  const {
-    parking_zone_id,
-    slot_number,
-    slot_type,
-    status
-  } = req.body;
+ const {
+   parking_zone_id,
+   slot_number,
+   slot_type,
+   vehicle_category,
+   status
+ } = req.body;
 
   try {
     const result = await pool.query(
@@ -78,14 +85,16 @@ router.put('/:id', async (req, res) => {
         parking_zone_id = $1,
         slot_number = $2,
         slot_type = $3,
-        status = $4
-      WHERE slot_id = $5
+        vehicle_category = $4,
+        status = $5
+      WHERE slot_id = $6
       RETURNING *
       `,
       [
         parking_zone_id,
         slot_number,
         slot_type,
+        vehicle_category,
         status,
         id
       ]
