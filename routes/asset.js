@@ -121,4 +121,90 @@ router.post('/', async (req, res) => {
     }
 });
 
+// PUT /api/assets/:id - Update an existing asset
+router.put('/:id', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        const { id } = req.params;
+        const { asset_name, asset_type, status, assigned_employee_id, room_id } = req.body;
+
+        await client.query('BEGIN');
+
+        const empId = assigned_employee_id ? parseInt(assigned_employee_id) : null;
+        const rmId = room_id ? parseInt(room_id) : null;
+
+        const updateQuery = `
+            UPDATE asset 
+            SET asset_name = $1, asset_type = $2, status = $3, assigned_employee_id = $4, room_id = $5
+            WHERE asset_id = $6
+            RETURNING *
+        `;
+
+        const result = await client.query(updateQuery, [
+            asset_name, asset_type, status, empId, rmId, id
+        ]);
+
+        if (result.rowCount === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asset not found' });
+        }
+
+        // Optional: Insert an event showing the asset was updated
+        const insertLifecycleQuery = `
+            INSERT INTO asset_lifecycle (asset_id, stage, date, remarks)
+            VALUES ($1, 'Update', NOW(), 'Asset details or assignment modified by system administrator.')
+        `;
+        await client.query(insertLifecycleQuery, [id]);
+
+        await client.query('COMMIT');
+        res.status(200).json({ message: 'Asset updated successfully', asset: result.rows[0] });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Error updating asset:', err);
+        res.status(500).json({ error: 'Failed to update asset' });
+    } finally {
+        client.release();
+    }
+});
+
+// PATCH /api/assets/:id/status - Update only the status of an asset (Used for Ticket Sync)
+router.patch('/:id/status', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+
+        await client.query('BEGIN');
+
+        const updateQuery = `
+            UPDATE asset 
+            SET status = $1
+            WHERE asset_id = $2
+            RETURNING *
+        `;
+
+        const result = await client.query(updateQuery, [status, id]);
+
+        if (result.rowCount === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asset not found' });
+        }
+
+        const insertLifecycleQuery = `
+            INSERT INTO asset_lifecycle (asset_id, stage, date, remarks)
+            VALUES ($1, 'Status Sync', NOW(), $2)
+        `;
+        await client.query(insertLifecycleQuery, [id, `Asset status automatically synced to ${status.replace('_', ' ')} via Ticket module.`]);
+
+        await client.query('COMMIT');
+        res.status(200).json({ message: 'Asset status synced successfully', asset: result.rows[0] });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Error syncing asset status:', err);
+        res.status(500).json({ error: 'Failed to sync asset status' });
+    } finally {
+        client.release();
+    }
+});
+
 module.exports = router;
