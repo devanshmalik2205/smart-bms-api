@@ -259,6 +259,25 @@ router.patch('/:id', async (req, res) => {
     }
 });
 
+// PATCH to auto-resolve tickets linked to an asset when asset becomes active
+router.patch('/asset-sync/:asset_id/resolve', async (req, res) => {
+    try {
+        const { asset_id } = req.params;
+        const query = `
+            UPDATE ticket 
+            SET status = 'resolved',
+                resolved_at = NOW()
+            WHERE asset_id = $1 AND status IN ('open', 'in_progress')
+            RETURNING *
+        `;
+        const result = await pool.query(query, [asset_id]);
+        res.json({ resolvedCount: result.rowCount, tickets: result.rows });
+    } catch (err) {
+        console.error('Error auto-resolving ticket:', err);
+        res.status(500).json({ error: 'Server error auto-resolving tickets' });
+    }
+});
+
 // POST to create a new ticket
 router.post('/', async (req, res) => {
     const client = await pool.connect();
