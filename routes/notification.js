@@ -5,6 +5,13 @@ const router = express.Router();
 // Role codes allowed to SEND notifications
 const SENDER_ROLES = ['PA', 'SA', 'CEO', 'BM', 'DM', 'MM', 'HR', 'IT', 'MS'];
 
+// Ensure schema supports private notifications
+(async () => {
+    try {
+        await pool.query(`ALTER TABLE notification ADD COLUMN IF NOT EXISTS target_employee_id INT`);
+    } catch(e) {}
+})();
+
 // GET all notifications for current employee (with read status)
 router.get('/', async (req, res) => {
     const employeeId = req.headers['x-user-id'];
@@ -30,7 +37,8 @@ router.get('/', async (req, res) => {
             LEFT JOIN notification_read nr
                 ON nr.notification_id = n.notification_id
                 AND nr.employee_id = $1
-            WHERE EXISTS (
+            WHERE (n.target_employee_id IS NULL OR n.target_employee_id = $1)
+            AND EXISTS (
                 SELECT 1 FROM employee emp
                 JOIN department d ON emp.department_id = d.department_id
                 JOIN branch b ON d.branch_id = b.branch_id
@@ -63,7 +71,8 @@ router.get('/unread-count', async (req, res) => {
         const result = await pool.query(
             `SELECT COUNT(*)::int AS count
             FROM notification n
-            WHERE NOT EXISTS (
+            WHERE (n.target_employee_id IS NULL OR n.target_employee_id = $1)
+            AND NOT EXISTS (
                 SELECT 1 FROM notification_read nr
                 WHERE nr.notification_id = n.notification_id
                 AND nr.employee_id = $1
