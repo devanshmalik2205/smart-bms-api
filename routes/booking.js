@@ -101,6 +101,12 @@ router.patch('/:id/status', async (req, res) => {
     try {
         const bkRes = await pool.query('SELECT * FROM room_booking WHERE booking_id = $1', [req.params.id]);
         if(bkRes.rowCount === 0) return res.status(404).json({ error: 'Booking not found' });
+        
+        // Prevent double processing
+        if (bkRes.rows[0].status !== 'pending') {
+            return res.status(409).json({ error: 'This booking has already been processed.' });
+        }
+        
         const booking = bkRes.rows[0];
 
         const result = await pool.query(
@@ -109,19 +115,17 @@ router.patch('/:id/status', async (req, res) => {
         );
 
         // Send private notification back to the employee confirming permission
-        const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
+const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
         const notifContent = JSON.stringify({
             text: `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'} by management.`,
             booking_id: booking.booking_id,
             action: 'booking_response'
         });
 
-        try {
-            await pool.query(
-                `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, $5, false, NOW())`,
-                [req.headers['x-user-id'] || 1, booking.employee_id, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
-            );
-        } catch(e) { console.error('Notification insertion failed:', e.message); }
+        await pool.query(
+            `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, $5, false, NOW())`,
+            [req.headers['x-user-id'] || 1, booking.employee_id, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
+        );
 
         res.json(result.rows[0]);
     } catch (err) {
