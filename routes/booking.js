@@ -31,10 +31,16 @@ router.post('/', async (req, res) => {
         const rolesRequiringApproval = ['EMP', 'SS', 'MS'];
         const status = rolesRequiringApproval.includes(userRole) ? 'pending' : 'confirmed';
 
+        // Seamlessly inject invitees into the purpose string to avoid DB schema errors
+        let finalPurpose = purpose || 'Ad-hoc Meeting';
+        if (invitees && invitees.trim() !== '') {
+            finalPurpose += ` | Invitees: ${invitees.trim()}`;
+        }
+
         const result = await pool.query(
-            `INSERT INTO room_booking (room_id, employee_id, start_time, end_time, purpose, status, invitees)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [room_id, employee_id || 1, start_time, end_time, purpose || 'Ad-hoc Meeting', status, invitees || '']
+            `INSERT INTO room_booking (room_id, employee_id, start_time, end_time, purpose, status)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+            [room_id, employee_id || 1, start_time, end_time, finalPurpose, status]
         );
         
         res.status(201).json(result.rows[0]);
@@ -44,7 +50,7 @@ router.post('/', async (req, res) => {
     }
 });
 
-// DELETE a booking (New)
+// DELETE a booking (Required for Remove Booking functionality)
 router.delete('/:id', async (req, res) => {
     try {
         const result = await pool.query('DELETE FROM room_booking WHERE booking_id = $1 RETURNING *', [req.params.id]);
