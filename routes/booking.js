@@ -2,6 +2,15 @@ const express = require('express');
 const pool = require('../db/connection');
 const router = express.Router();
 
+// Ensure notification schema supports private targeting
+(async () => {
+    try {
+        await pool.query(`ALTER TABLE notification ADD COLUMN IF NOT EXISTS target_employee_id INT`);
+    } catch(e) {
+        console.error("Warning: Could not alter notification table:", e.message);
+    }
+})();
+
 // GET all bookings from the room_booking table
 router.get('/', async (req, res) => {
     try {
@@ -27,18 +36,24 @@ router.post('/', async (req, res) => {
     }
 
     try {
-        // Attempt to bypass strict DB constraints dynamically to prevent server errors on enums
-        try {
-            await pool.query(`ALTER TABLE room_booking DROP CONSTRAINT IF EXISTS room_booking_status_check`);
-        } catch(e) { /* ignore */ }
+        // Prevent booking collisions
+        const collisionCheck = await pool.query(
+            `SELECT booking_id FROM room_booking 
+             WHERE room_id = $1 AND status IN ('confirmed', 'pending')
+             AND start_time < $2 AND end_time > $3`,
+            [room_id, end_time, start_time]
+        );
+        if (collisionCheck.rowCount > 0) {
+            return res.status(409).json({ error: 'Time collision: Room is already booked or requested for this slot.' });
+        }
+
+        try { await pool.query(`ALTER TABLE room_booking DROP CONSTRAINT IF EXISTS room_booking_status_check`); } catch(e) {}
         
         const rolesRequiringApproval = ['EMP', 'SS', 'MS'];
         const status = rolesRequiringApproval.includes(userRole) ? 'pending' : 'confirmed';
 
         let finalPurpose = purpose || 'Ad-hoc Meeting';
-        if (invitees && invitees.trim() !== '') {
-            finalPurpose += ` | Invitees: ${invitees.trim()}`;
-        }
+        if (invitees && invitees.trim() !== '') finalPurpose += ` | Invitees: ${invitees.trim()}`;
 
         const result = await pool.query(
             `INSERT INTO room_booking (room_id, employee_id, start_time, end_time, purpose, status)
@@ -46,19 +61,24 @@ router.post('/', async (req, res) => {
             [room_id, employee_id || 1, start_time, end_time, finalPurpose, status]
         );
         
-        // Notify upper authorities if the booking requires approval
+        // Notify upper authorities privately if approval is required
         if (status === 'pending') {
             const notifTitle = 'Room Booking Approval Required';
-            const notifContent = `Employee #${employee_id || 1} requested a booking for Room #${room_id}. Purpose: ${purpose}. Please navigate to Building Management to approve or decline.`;
+            const notifContent = JSON.stringify({
+                text: `Employee #${employee_id || 1} requested a booking for Room #${room_id}. Purpose: ${purpose}. Please approve or decline.`,
+                booking_id: result.rows[0].booking_id,
+                action: 'booking_request'
+            });
             
             try {
-                await pool.query(
-                    `INSERT INTO notification (employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, false, NOW())`,
-                    [req.headers['x-user-id'] || 1, notifTitle, notifContent, 'general']
-                );
-            } catch (notifErr) {
-                console.error('Notification insertion failed:', notifErr.message);
-            }
+                const admins = await pool.query(`SELECT e.employee_id FROM employee e JOIN role r ON e.role_id = r.role_id WHERE r.role_code IN ('SA', 'PA', 'BM', 'CEO')`);
+                for (let admin of admins.rows) {
+                    await pool.query(
+                        `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, $5, false, NOW())`,
+                        [employee_id || 1, admin.employee_id, notifTitle, notifContent, 'general']
+                    );
+                }
+            } catch (notifErr) { console.error('Notification insertion failed:', notifErr.message); }
         }
 
         res.status(201).json(result.rows[0]);
@@ -88,14 +108,18 @@ router.patch('/:id/status', async (req, res) => {
             [status, req.params.id]
         );
 
-        // Send notification back to the employee confirming permission
+        // Send private notification back to the employee confirming permission
         const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
-        const notifContent = `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'} by management.`;
+        const notifContent = JSON.stringify({
+            text: `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'} by management.`,
+            booking_id: booking.booking_id,
+            action: 'booking_response'
+        });
 
         try {
             await pool.query(
-                `INSERT INTO notification (employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, false, NOW())`,
-                [req.headers['x-user-id'] || 1, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
+                `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, $5, false, NOW())`,
+                [req.headers['x-user-id'] || 1, booking.employee_id, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
             );
         } catch(e) { console.error('Notification insertion failed:', e.message); }
 
