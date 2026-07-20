@@ -88,49 +88,57 @@ router.post('/', async (req, res) => {
     }
 });
 
-// PATCH update booking status (Approve/Decline by Higher Authorities)
+// PATCH update booking status
 router.patch('/:id/status', async (req, res) => {
     const { status } = req.body;
     const userRole = req.headers['x-user-role'] || 'EMP';
-    const rolesRequiringApproval = ['EMP', 'SS', 'MS'];
+    const adminRoles = ['SA', 'PA', 'BM', 'CEO'];
 
-    if (rolesRequiringApproval.includes(userRole)) {
-        return res.status(403).json({ error: 'Unauthorized to approve bookings' });
+    if (!adminRoles.includes(userRole)) {
+        return res.status(403).json({ error: 'Unauthorized' });
     }
 
     try {
         const bkRes = await pool.query('SELECT * FROM room_booking WHERE booking_id = $1', [req.params.id]);
         if(bkRes.rowCount === 0) return res.status(404).json({ error: 'Booking not found' });
         
-        // Prevent double processing
         if (bkRes.rows[0].status !== 'pending') {
-            return res.status(409).json({ error: 'This booking has already been processed.' });
+            return res.status(409).json({ error: 'Booking already processed.' });
         }
         
         const booking = bkRes.rows[0];
+        await pool.query('UPDATE room_booking SET status = $1 WHERE booking_id = $2', [status, req.params.id]);
 
-        const result = await pool.query(
-            'UPDATE room_booking SET status = $1 WHERE booking_id = $2 RETURNING *',
-            [status, req.params.id]
-        );
+        // 1. Update the existing notifications for ALL admins so they know it was handled
+        const resolvedContent = JSON.stringify({
+            text: `This booking request was ${status === 'confirmed' ? 'approved' : 'declined'} by another administrator.`,
+            booking_id: booking.booking_id,
+            action: 'resolved'
+        });
 
-        // Send private notification back to the employee confirming permission
-const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
+        await pool.query(`
+            UPDATE notification 
+            SET content = $1, is_read = true
+            WHERE content LIKE $2 AND content LIKE '%"action":"booking_request"%'
+        `, [resolvedContent, `%"booking_id":${booking.booking_id}%`]);
+
+        // 2. Notify the employee of the final result
+        const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
         const notifContent = JSON.stringify({
-            text: `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'} by management.`,
+            text: `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'}.`,
             booking_id: booking.booking_id,
             action: 'booking_response'
         });
 
         await pool.query(
-            `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, $5, false, NOW())`,
-            [req.headers['x-user-id'] || 1, booking.employee_id, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
+            `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, 'general', false, NOW())`,
+            [req.headers['x-user-id'] || 1, booking.employee_id, notifTitle, notifContent]
         );
 
-        res.json(result.rows[0]);
+        res.json({ success: true });
     } catch (err) {
         console.error('Error updating booking:', err);
-        res.status(500).json({ error: 'Server error updating booking status' });
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
