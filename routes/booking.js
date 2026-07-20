@@ -19,7 +19,7 @@ router.get('/', async (req, res) => {
 
 // POST a new room booking
 router.post('/', async (req, res) => {
-    const { room_id, employee_id, start_time, end_time, purpose } = req.body;
+    const { room_id, employee_id, start_time, end_time, purpose, invitees } = req.body;
     const userRole = req.headers['x-user-role'] || 'EMP';
     
     if (!room_id || !start_time || !end_time) {
@@ -32,15 +32,29 @@ router.post('/', async (req, res) => {
         const status = rolesRequiringApproval.includes(userRole) ? 'pending' : 'confirmed';
 
         const result = await pool.query(
-            `INSERT INTO room_booking (room_id, employee_id, start_time, end_time, purpose, status)
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-            [room_id, employee_id || 1, start_time, end_time, purpose || 'Ad-hoc Meeting', status]
+            `INSERT INTO room_booking (room_id, employee_id, start_time, end_time, purpose, status, invitees)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+            [room_id, employee_id || 1, start_time, end_time, purpose || 'Ad-hoc Meeting', status, invitees || '']
         );
         
         res.status(201).json(result.rows[0]);
     } catch (err) {
         console.error('Error creating room booking:', err);
         res.status(500).json({ error: 'Server error creating booking' });
+    }
+});
+
+// DELETE a booking (New)
+router.delete('/:id', async (req, res) => {
+    try {
+        const result = await pool.query('DELETE FROM room_booking WHERE booking_id = $1 RETURNING *', [req.params.id]);
+        if (result.rowCount === 0) {
+            return res.status(404).json({ error: 'Booking not found' });
+        }
+        res.json({ message: 'Booking deleted successfully', booking: result.rows[0] });
+    } catch (err) {
+        console.error('Error deleting booking:', err);
+        res.status(500).json({ error: 'Server error deleting booking' });
     }
 });
 
