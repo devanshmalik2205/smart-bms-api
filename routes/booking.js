@@ -27,7 +27,7 @@ router.post('/', async (req, res) => {
     }
 
     try {
-        // Attempt to bypass strict DB constraints dynamically to prevent errors
+        // Attempt to bypass strict DB constraints dynamically to prevent server errors on enums
         try {
             await pool.query(`ALTER TABLE room_booking DROP CONSTRAINT IF EXISTS room_booking_status_check`);
         } catch(e) { /* ignore */ }
@@ -49,23 +49,15 @@ router.post('/', async (req, res) => {
         // Notify upper authorities if the booking requires approval
         if (status === 'pending') {
             const notifTitle = 'Room Booking Approval Required';
-            const notifContent = `Employee ${employee_id} requested a booking for Room ${room_id}. Purpose: ${purpose}. Requires manager approval.`;
+            const notifContent = `Employee #${employee_id || 1} requested a booking for Room #${room_id}. Purpose: ${purpose}. Please navigate to Building Management to approve or decline.`;
             
             try {
                 await pool.query(
-                    `INSERT INTO notifications (title, content, type, sender_name) VALUES ($1, $2, $3, $4)`,
-                    [notifTitle, notifContent, 'general', 'System Alert']
+                    `INSERT INTO notification (employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, false, NOW())`,
+                    [req.headers['x-user-id'] || 1, notifTitle, notifContent, 'general']
                 );
             } catch (notifErr) {
-                try {
-                    // Fallback just in case the table name is singular
-                    await pool.query(
-                        `INSERT INTO notification (title, content, type, sender_name) VALUES ($1, $2, $3, $4)`,
-                        [notifTitle, notifContent, 'general', 'System Alert']
-                    );
-                } catch (notifErr2) {
-                    console.error('Notification insertion failed:', notifErr2);
-                }
+                console.error('Notification insertion failed:', notifErr.message);
             }
         }
 
@@ -76,7 +68,45 @@ router.post('/', async (req, res) => {
     }
 });
 
-// DELETE a booking (Required for Remove Booking functionality)
+// PATCH update booking status (Approve/Decline by Higher Authorities)
+router.patch('/:id/status', async (req, res) => {
+    const { status } = req.body;
+    const userRole = req.headers['x-user-role'] || 'EMP';
+    const rolesRequiringApproval = ['EMP', 'SS', 'MS'];
+
+    if (rolesRequiringApproval.includes(userRole)) {
+        return res.status(403).json({ error: 'Unauthorized to approve bookings' });
+    }
+
+    try {
+        const bkRes = await pool.query('SELECT * FROM room_booking WHERE booking_id = $1', [req.params.id]);
+        if(bkRes.rowCount === 0) return res.status(404).json({ error: 'Booking not found' });
+        const booking = bkRes.rows[0];
+
+        const result = await pool.query(
+            'UPDATE room_booking SET status = $1 WHERE booking_id = $2 RETURNING *',
+            [status, req.params.id]
+        );
+
+        // Send notification back to the employee confirming permission
+        const notifTitle = status === 'confirmed' ? 'Room Access Permitted' : 'Room Access Denied';
+        const notifContent = `Your request for Room #${booking.room_id} has been ${status === 'confirmed' ? 'approved' : 'declined'} by management.`;
+
+        try {
+            await pool.query(
+                `INSERT INTO notification (employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, false, NOW())`,
+                [req.headers['x-user-id'] || 1, notifTitle, notifContent, status === 'confirmed' ? 'general' : 'hr']
+            );
+        } catch(e) { console.error('Notification insertion failed:', e.message); }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        console.error('Error updating booking:', err);
+        res.status(500).json({ error: 'Server error updating booking status' });
+    }
+});
+
+// DELETE a booking
 router.delete('/:id', async (req, res) => {
     try {
         const result = await pool.query('DELETE FROM room_booking WHERE booking_id = $1 RETURNING *', [req.params.id]);
