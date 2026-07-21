@@ -29,6 +29,10 @@ const assetRoute = require("./routes/asset");
 const utilityRoute = require("./routes/utility");
 const ticketRoute = require("./routes/tickets");
 
+const accessPermissionRoute = require("./routes/accessPermissions");
+const accessLogRoute = require("./routes/accessLogs");
+const securityIncidentRoute = require("./routes/securityIncidents");
+
 const app = express();
 const server = http.createServer(app);
 
@@ -79,6 +83,10 @@ app.use("/api/knowledge-base", knowledgeBaseRoute);
 app.use("/api/assets", assetRoute);
 app.use("/api/utility-consumption", utilityRoute);
 app.use("/api/tickets", ticketRoute);
+
+app.use("/api/access-permissions", accessPermissionRoute);
+app.use("/api/access-logs", accessLogRoute);
+app.use("/api/security-incidents", securityIncidentRoute);
 
 // Test Route
 app.get("/hello", (req, res) => {
