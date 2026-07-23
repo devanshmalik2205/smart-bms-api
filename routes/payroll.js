@@ -185,6 +185,9 @@ router.get("/", async (req, res) => {
   }
 });
 
+const isGeneratedColumnError = (err) =>
+  err && (err.code === '428C9' || (err.message && (err.message.includes('non-DEFAULT value') || err.message.includes('GENERATED ALWAYS'))));
+
 // Bug #35 & #31 & #32: POST /api/payroll/generate with duplicate check, safe per-day rate & deduction capping
 router.post("/generate", checkPayrollAdmin, async (req, res) => {
   try {
@@ -219,19 +222,38 @@ router.post("/generate", checkPayrollAdmin, async (req, res) => {
     const bon = parseNum(bonus, false);
     const net = round2(Math.max(0, basic + bon - ded));
 
+    let ins;
     if (existing.rows.length > 0 && overwrite) {
       const pId = existing.rows[0].payroll_id;
-      const upd = await pool.query(
-        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $5 RETURNING *",
-        [basic, bon, ded, net, pId]
-      );
-      return res.status(200).json(upd.rows[0]);
+      try {
+        ins = await pool.query(
+          "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $5 RETURNING *",
+          [basic, bon, ded, net, pId]
+        );
+      } catch (dbErr) {
+        if (isGeneratedColumnError(dbErr)) {
+          ins = await pool.query(
+            "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $4 RETURNING *",
+            [basic, bon, ded, pId]
+          );
+        } else { throw dbErr; }
+      }
+      return res.status(200).json(ins.rows[0]);
     }
 
-    const ins = await pool.query(
-      "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status) VALUES ($1, $2, $3, $4, $5, $6, 'pending') RETURNING *",
-      [empId, mDate, basic, bon, ded, net]
-    );
+    try {
+      ins = await pool.query(
+        "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status) VALUES ($1, $2, $3, $4, $5, $6, 'pending') RETURNING *",
+        [empId, mDate, basic, bon, ded, net]
+      );
+    } catch (dbErr) {
+      if (isGeneratedColumnError(dbErr)) {
+        ins = await pool.query(
+          "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, status) VALUES ($1, $2, $3, $4, $5, 'pending') RETURNING *",
+          [empId, mDate, basic, bon, ded]
+        );
+      } else { throw dbErr; }
+    }
     res.status(201).json(ins.rows[0]);
   } catch (err) {
     console.error(err);
@@ -263,20 +285,40 @@ router.post("/", checkPayrollAdmin, async (req, res) => {
     const paidAt = st === 'paid' ? new Date() : null;
 
     const existing = await pool.query("SELECT payroll_id FROM payroll WHERE employee_id = $1 AND month = $2", [empId, mDate]);
-    if (existing.rows.length > 0) {
-      const pId = existing.rows[0].payroll_id;
-      const result = await pool.query(
-        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, status = $5, paid_at = COALESCE($6, paid_at), updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $7 RETURNING *",
-        [basic, bon, ded, net, st, paidAt, pId]
-      );
-      return res.status(200).json(result.rows[0]);
+    let result;
+    try {
+      if (existing.rows.length > 0) {
+        const pId = existing.rows[0].payroll_id;
+        result = await pool.query(
+          "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, status = $5, paid_at = COALESCE($6, paid_at), updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $7 RETURNING *",
+          [basic, bon, ded, net, st, paidAt, pId]
+        );
+      } else {
+        result = await pool.query(
+          "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status, paid_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+          [empId, mDate, basic, bon, ded, net, st, paidAt]
+        );
+      }
+    } catch (dbErr) {
+      if (isGeneratedColumnError(dbErr)) {
+        if (existing.rows.length > 0) {
+          const pId = existing.rows[0].payroll_id;
+          result = await pool.query(
+            "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, status = $4, paid_at = COALESCE($5, paid_at), updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $6 RETURNING *",
+            [basic, bon, ded, st, paidAt, pId]
+          );
+        } else {
+          result = await pool.query(
+            "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, status, paid_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
+            [empId, mDate, basic, bon, ded, st, paidAt]
+          );
+        }
+      } else {
+        throw dbErr;
+      }
     }
 
-    const result = await pool.query(
-      "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status, paid_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-      [empId, mDate, basic, bon, ded, net, st, paidAt]
-    );
-    res.status(201).json(result.rows[0]);
+    res.status(existing.rows.length > 0 ? 200 : 201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to create payroll record: " + err.message });
@@ -332,10 +374,23 @@ router.put("/:id", checkPayrollAdmin, async (req, res) => {
     const st = status || cur.status || 'pending';
     const paidAt = (st === 'paid' && cur.status !== 'paid') ? new Date() : cur.paid_at;
 
-    const result = await pool.query(
-      "UPDATE payroll SET month = $1, basic_salary = $2, bonus = $3, deductions = $4, net_salary = $5, status = $6, paid_at = $7, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $8 RETURNING *",
-      [mDate, basic, bon, ded, net, st, paidAt, parseInt(id, 10)]
-    );
+    let result;
+    try {
+      result = await pool.query(
+        "UPDATE payroll SET month = $1, basic_salary = $2, bonus = $3, deductions = $4, net_salary = $5, status = $6, paid_at = $7, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $8 RETURNING *",
+        [mDate, basic, bon, ded, net, st, paidAt, parseInt(id, 10)]
+      );
+    } catch (dbErr) {
+      if (isGeneratedColumnError(dbErr)) {
+        result = await pool.query(
+          "UPDATE payroll SET month = $1, basic_salary = $2, bonus = $3, deductions = $4, status = $5, paid_at = $6, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $7 RETURNING *",
+          [mDate, basic, bon, ded, st, paidAt, parseInt(id, 10)]
+        );
+      } else {
+        throw dbErr;
+      }
+    }
+
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
