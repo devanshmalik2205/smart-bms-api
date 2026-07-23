@@ -1,6 +1,19 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db/connection");
+const { syncEmployeeStatuses } = require("../services/workforceSync");
+
+// Helper: robustly calculate total leave days between two date strings safely against DST
+const calculateLeaveDays = (startStr, endStr) => {
+  if (!startStr || !endStr) return 0;
+  const s = new Date(startStr);
+  const e = new Date(endStr);
+  if (isNaN(s.getTime()) || isNaN(e.getTime())) return 0;
+  const sUTC = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate());
+  const eUTC = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate());
+  const diff = Math.round((eUTC - sUTC) / (1000 * 60 * 60 * 24)) + 1;
+  return Math.max(0, diff);
+};
 
 // ─── Auto-migrate: add new columns & leave_type table ─────────────────────────
 (async () => {
@@ -51,6 +64,7 @@ router.get("/", async (req, res) => {
   const orgId = req.headers['x-org-id'];
   const currentUserId = req.headers['x-user-id'];
   try {
+    await syncEmployeeStatuses(pool);
     let query = `
       SELECT lr.*,
         COALESCE(e.first_name || ' ' || e.last_name, 'Employee #' || lr.employee_id) AS employee_name
@@ -71,7 +85,10 @@ router.get("/", async (req, res) => {
     if (whereClauses.length > 0) {
       query += ` WHERE ` + whereClauses.join(' AND ');
     }
-    query += ` ORDER BY lr.leave_id DESC`;
+    const limit = Math.min(parseInt(req.query.limit || 500, 10), 1000);
+    const offset = Math.max(parseInt(req.query.offset || 0, 10), 0);
+    query += ` ORDER BY lr.leave_id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    params.push(limit, offset);
 
     const result = await pool.query(query, params);
     const formatted = result.rows.map((row) => ({
@@ -123,29 +140,41 @@ router.get("/halfday-today/:employeeId", async (req, res) => {
 // ─── POST create ──────────────────────────────────────────────────────────────
 router.post("/", async (req, res) => {
   try {
-    const { employee_id, leave_type, start_date, end_date, reason, status } = req.body;
-    if (!employee_id || isNaN(parseInt(employee_id, 10))) {
-      return res.status(400).json({ error: "Valid employee_id is required" });
-    }
-    if (start_date && end_date) {
-      if (isNaN(new Date(start_date)) || isNaN(new Date(end_date))) {
-        return res.status(400).json({ error: "Invalid date format" });
-      }
-      if (new Date(start_date) > new Date(end_date)) {
-        return res.status(400).json({ error: "End date cannot be earlier than start date" });
-      }
-      if (leave_type === "Half Day" && start_date !== end_date) {
-        return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
-      }
-    }
+    const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 1000) : "";
     const empId = parseInt(employee_id, 10);
-    const roleCode = req.headers['x-user-role'];
     const currentUserId = req.headers['x-user-id'];
     if (currentUserId && Number(currentUserId) !== empId) {
       return res.status(403).json({ error: "Forbidden: Submitting leave requests on behalf of other employees is not permitted. You may only apply for your own leave." });
     }
 
     const today = new Date().toISOString().slice(0, 10);
+    const startDateStr = start_date || today;
+    const endDateStr   = end_date   || today;
+
+    if (isNaN(new Date(startDateStr).getTime()) || isNaN(new Date(endDateStr).getTime())) {
+      return res.status(400).json({ error: "Invalid date format" });
+    }
+    if (new Date(startDateStr) > new Date(endDateStr)) {
+      return res.status(400).json({ error: "End date cannot be earlier than start date" });
+    }
+    const isHalf = typeof leave_type === 'string' && leave_type.toLowerCase().replace(/[^a-z]/g, '') === 'halfday';
+    if (isHalf && startDateStr !== endDateStr) {
+      return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
+    }
+
+    // Bug #21: Date overlap detection against existing pending/approved leaves
+    const overlapCheck = await pool.query(
+      `SELECT leave_id, status FROM leave_request
+       WHERE employee_id = $1
+         AND status IN ('pending', 'approved')
+         AND start_date <= $3
+         AND end_date >= $2`,
+      [empId, startDateStr, endDateStr]
+    );
+    if (overlapCheck.rows.length > 0) {
+      return res.status(409).json({ error: "Date overlap: Employee already has a pending or approved leave overlapping this date range." });
+    }
+
     const result = await pool.query(
       `INSERT INTO leave_request
          (employee_id, approver_id, leave_type, start_date, end_date, reason, status)
@@ -154,13 +183,14 @@ router.post("/", async (req, res) => {
       [
         empId, null,
         leave_type || "Annual Leave",
-        start_date || today,
-        end_date   || today,
-        reason     || "",
+        startDateStr,
+        endDateStr,
+        safeReason,
         status     || "pending",
       ]
     );
     const row = result.rows[0];
+    await syncEmployeeStatuses(pool, row.employee_id);
     res.status(201).json({
       ...row,
       start_date: row.start_date ? new Date(row.start_date).toISOString().slice(0, 10) : "",
@@ -173,14 +203,14 @@ router.post("/", async (req, res) => {
 });
 
 // ─── PUT update (smart merge — only updates provided fields) ──────────────────
-router.put("/:id", async (req, res) => {
+// ─── Shared update/status handler ─────────────────────────────────────────────
+const handleLeaveUpdate = async (req, res) => {
   try {
     const { id } = req.params;
     if (!id || isNaN(parseInt(id, 10))) {
       return res.status(400).json({ error: "Valid leave ID is required" });
     }
 
-    // Fetch existing record so we don't accidentally overwrite unchanged fields
     const existing = await pool.query(
       "SELECT * FROM leave_request WHERE leave_id = $1",
       [parseInt(id, 10)]
@@ -190,7 +220,22 @@ router.put("/:id", async (req, res) => {
     }
     const cur = existing.rows[0];
     const roleCode = req.headers['x-user-role'];
+    const orgId = req.headers['x-org-id'];
     const currentUserId = req.headers['x-user-id'];
+
+    // Tenant isolation verification
+    if (roleCode !== 'PA' && orgId) {
+      const tenantCheck = await pool.query(
+        `SELECT e.employee_id FROM employee e
+         LEFT JOIN department d ON e.department_id = d.department_id
+         LEFT JOIN branch b ON d.branch_id = b.branch_id
+         WHERE e.employee_id = $1 AND (b.organisation_id = $2 OR (e.department_id IS NULL AND NOT EXISTS (SELECT 1 FROM department d2 JOIN branch b2 ON d2.branch_id = b2.branch_id WHERE b2.organisation_id != $2)))`,
+        [cur.employee_id, orgId]
+      );
+      if (tenantCheck.rows.length === 0) {
+        return res.status(403).json({ error: "Forbidden: You do not have permission to modify leave requests outside your organization." });
+      }
+    }
 
     const isAdmin = !['EMP', 'MS', 'SS'].includes(roleCode);
     const isOwner = currentUserId && Number(currentUserId) === Number(cur.employee_id);
@@ -205,19 +250,38 @@ router.put("/:id", async (req, res) => {
     const leave_type             = body.leave_type             ?? cur.leave_type;
     const start_date             = (body.start_date === "" ? null : body.start_date) ?? cur.start_date;
     const end_date               = (body.end_date === "" ? null : body.end_date) ?? cur.end_date;
-    const reason                 = body.reason                 ?? cur.reason;
+    const reason                 = typeof body.reason === 'string' ? body.reason.trim().slice(0, 1000) : cur.reason;
     const status                 = body.status                 ?? cur.status;
-    const rejection_reason       = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
+    let rejection_reason       = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
     const approved_checkout_time = "approved_checkout_time" in body ? body.approved_checkout_time : cur.approved_checkout_time;
 
+    // Bug #23 & Bug #24: Role check & prevent self-approval/rejection when changing status
+    if (status && status !== cur.status && status !== 'cancelled') {
+      if (!['HR', 'MS', 'SS', 'SA', 'PA', 'CEO'].includes(roleCode)) {
+        return res.status(403).json({ error: "Forbidden: You do not have permission to approve or reject leave requests." });
+      }
+      if (currentUserId && Number(currentUserId) === Number(cur.employee_id)) {
+        return res.status(403).json({ error: "Forbidden: You cannot approve or reject your own leave request." });
+      }
+    }
+
+    // Bug #29: Rejection note check and persistence
+    if (status === 'rejected') {
+      if (!rejection_reason || String(rejection_reason).trim() === "") {
+        return res.status(400).json({ error: "Rejection reason is required when rejecting a leave request." });
+      }
+      rejection_reason = String(rejection_reason).trim().slice(0, 1000);
+    }
+
     if (start_date && end_date) {
-      if (isNaN(new Date(start_date)) || isNaN(new Date(end_date))) {
+      if (isNaN(new Date(start_date).getTime()) || isNaN(new Date(end_date).getTime())) {
         return res.status(400).json({ error: "Invalid date format" });
       }
       if (new Date(start_date) > new Date(end_date)) {
         return res.status(400).json({ error: "End date cannot be earlier than start date" });
       }
-      if (leave_type === "Half Day" && start_date !== end_date) {
+      const isHalf = typeof leave_type === 'string' && leave_type.toLowerCase().replace(/[^a-z]/g, '') === 'halfday';
+      if (isHalf && start_date !== end_date) {
         return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
       }
     }
@@ -246,6 +310,21 @@ router.put("/:id", async (req, res) => {
     );
 
     const row = result.rows[0];
+    await syncEmployeeStatuses(pool, row.employee_id);
+
+    // Bug #26: Roll back attendance record if an approved leave is now cancelled/rejected
+    if (cur.status === 'approved' && ['cancelled', 'rejected'].includes(row.status)) {
+      await pool.query(
+        `DELETE FROM attendance
+         WHERE employee_id = $1
+           AND attendance_date >= $2
+           AND attendance_date <= $3
+           AND attendance_status = 'on_leave'`,
+        [row.employee_id, row.start_date, row.end_date]
+      );
+      await syncEmployeeStatuses(pool, row.employee_id);
+    }
+
     res.json({
       ...row,
       start_date: row.start_date ? new Date(row.start_date).toISOString().slice(0, 10) : "",
@@ -258,7 +337,10 @@ router.put("/:id", async (req, res) => {
     console.error(err);
     res.status(500).json({ error: "Failed to update leave request: " + err.message });
   }
-});
+};
+
+router.put("/:id", handleLeaveUpdate);
+router.put("/:id/status", handleLeaveUpdate);
 
 // ─── DELETE (Secure: only requester or admin can delete) ──────────────────────
 router.delete("/:id", async (req, res) => {
@@ -267,24 +349,52 @@ router.delete("/:id", async (req, res) => {
     if (!id || isNaN(parseInt(id, 10))) {
       return res.status(400).json({ error: "Valid leave ID is required" });
     }
-    const existing = await pool.query("SELECT employee_id, status FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
+    const existing = await pool.query("SELECT employee_id, status, start_date, end_date FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
     if (!existing.rows[0]) {
       return res.status(404).json({ error: "Leave request not found" });
     }
-    
+    const cur = existing.rows[0];
     const roleCode = req.headers['x-user-role'];
+    const orgId = req.headers['x-org-id'];
     const currentUserId = req.headers['x-user-id'];
 
+    // Bug #30: Tenant check on deletion
+    if (roleCode !== 'PA' && orgId) {
+      const tenantCheck = await pool.query(
+        `SELECT e.employee_id FROM employee e
+         LEFT JOIN department d ON e.department_id = d.department_id
+         LEFT JOIN branch b ON d.branch_id = b.branch_id
+         WHERE e.employee_id = $1 AND (b.organisation_id = $2 OR (e.department_id IS NULL AND NOT EXISTS (SELECT 1 FROM department d2 JOIN branch b2 ON d2.branch_id = b2.branch_id WHERE b2.organisation_id != $2)))`,
+        [cur.employee_id, orgId]
+      );
+      if (tenantCheck.rows.length === 0) {
+        return res.status(403).json({ error: "Forbidden: You do not have permission to delete leave requests outside your organization." });
+      }
+    }
+
     const isAdmin = !['EMP', 'MS', 'SS'].includes(roleCode);
-    const isOwner = currentUserId && Number(currentUserId) === Number(existing.rows[0].employee_id);
+    const isOwner = currentUserId && Number(currentUserId) === Number(cur.employee_id);
 
     if (!isAdmin) {
-      if (!isOwner || existing.rows[0].status !== 'pending') {
+      if (!isOwner || cur.status !== 'pending') {
         return res.status(403).json({ error: "Forbidden: Employees can only delete their own pending leave requests." });
       }
     }
 
     await pool.query("DELETE FROM leave_request WHERE leave_id = $1", [parseInt(id, 10)]);
+
+    if (cur.status === 'approved') {
+      await pool.query(
+        `DELETE FROM attendance
+         WHERE employee_id = $1
+           AND attendance_date >= $2
+           AND attendance_date <= $3
+           AND attendance_status = 'on_leave'`,
+        [cur.employee_id, cur.start_date, cur.end_date]
+      );
+    }
+    await syncEmployeeStatuses(pool, cur.employee_id);
+
     res.json({ message: "Leave request deleted" });
   } catch (err) {
     console.error(err);

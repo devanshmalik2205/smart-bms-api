@@ -146,6 +146,19 @@ const checkRbacWritePermission = async (req, res, next) => {
   }
 };
 
+// Auto-migrate role table with is_system and organisation_id
+(async () => {
+  try {
+    await pool.query(`
+      ALTER TABLE role
+        ADD COLUMN IF NOT EXISTS is_system BOOLEAN DEFAULT false,
+        ADD COLUMN IF NOT EXISTS organisation_id INTEGER;
+    `);
+  } catch (e) {
+    console.error("[roles] Migration skipped:", e.message);
+  }
+})();
+
 // GET all workforce permissions
 router.get("/permissions", async (req, res) => {
   try {
@@ -160,18 +173,55 @@ router.get("/permissions", async (req, res) => {
   }
 });
 
-// PUT update or create workforce permission for a role
+// PUT update or create workforce permission(s) with robust payload handling
 router.put("/permissions", checkRbacWritePermission, async (req, res) => {
   try {
     await ensureWorkforcePermissionsReady();
+    
+    let permsInput = req.body.permissions || req.body.matrix;
+    if (!permsInput && Array.isArray(req.body)) {
+      permsInput = req.body;
+    }
+    if (typeof permsInput === 'string') {
+      try {
+        permsInput = JSON.parse(permsInput);
+      } catch (e) {
+        return res.status(400).json({ error: "Invalid JSON format in permission matrix payload." });
+      }
+    }
+
+    if (Array.isArray(permsInput)) {
+      for (const item of permsInput) {
+        if (!item || typeof item !== 'object' || !item.role_code || !item.feature_name) {
+          return res.status(400).json({ error: "Each item in permission matrix must have valid role_code and feature_name." });
+        }
+        const rc = normalizeRoleCode(item.role_code);
+        if (PROTECTED_SYSTEM_ROLES.includes(rc) || rc === 'EMP') {
+          return res.status(403).json({ error: `Modifying permissions for core system role (${rc}) is disabled.` });
+        }
+      }
+      const updated = [];
+      for (const item of permsInput) {
+        const rc = normalizeRoleCode(item.role_code);
+        const result = await pool.query(
+          `INSERT INTO role_workforce_permission (role_code, feature_name, can_read, can_write)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (role_code, feature_name)
+           DO UPDATE SET can_read = EXCLUDED.can_read, can_write = EXCLUDED.can_write
+           RETURNING *`,
+          [rc, item.feature_name, !!item.can_read, !!item.can_write]
+        );
+        updated.push(result.rows[0]);
+      }
+      return res.json(updated);
+    }
+
     const { role_code, feature_name, can_read, can_write } = req.body;
     const normalizedRoleCode = normalizeRoleCode(role_code);
     if (!normalizedRoleCode || !feature_name) {
-      return res
-        .status(400)
-        .json({ error: "role_code and feature_name are required" });
+      return res.status(400).json({ error: "role_code and feature_name are required" });
     }
-    if (PROTECTED_SYSTEM_ROLES.includes(normalizedRoleCode)) {
+    if (PROTECTED_SYSTEM_ROLES.includes(normalizedRoleCode) || normalizedRoleCode === 'EMP') {
       return res.status(403).json({ error: "Modifying permissions for core system roles is disabled. Please contact the DB engineers." });
     }
     const result = await pool.query(
@@ -185,37 +235,70 @@ router.put("/permissions", checkRbacWritePermission, async (req, res) => {
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res
-      .status(500)
-      .json({ error: "Failed to update permission: " + err.message });
+    res.status(500).json({ error: "Failed to update permission: " + err.message });
   }
 });
+
+// GET all roles with tenant filtering
 router.get("/", async (req, res) => {
+  const orgId = req.headers['x-org-id'];
+  const roleCode = req.headers['x-user-role'];
   try {
-    const result = await pool.query("SELECT * FROM role ORDER BY role_id ASC");
+    let query = `SELECT * FROM role`;
+    const params = [];
+    if (roleCode !== 'PA' && orgId) {
+      params.push(PROTECTED_SYSTEM_ROLES, orgId);
+      query = `SELECT * FROM role WHERE role_code = ANY($1::text[]) OR is_system = true OR organisation_id = $2 OR organisation_id IS NULL`;
+    }
+    query += ` ORDER BY role_id ASC`;
+    const result = await pool.query(query, params);
     res.json(result.rows);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to fetch roles" });
+    res.status(500).json({ error: "Failed to fetch roles: " + err.message });
   }
 });
 
+// GET /api/roles/:id
+router.get("/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!id || isNaN(parseInt(id, 10))) {
+      return res.status(400).json({ error: "Valid role ID is required" });
+    }
+    const result = await pool.query("SELECT * FROM role WHERE role_id = $1", [parseInt(id, 10)]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Role not found" });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch role: " + err.message });
+  }
+});
+
+// POST / create role (with safe orgId header parsing)
 router.post("/", checkRbacWritePermission, async (req, res) => {
   try {
     const { role_name, name, description, role_code } = req.body;
-    const finalName = role_name || name;
-    const finalCode = String(role_code || "").trim().toUpperCase();
+    const finalName = typeof (role_name || name) === 'string' ? (role_name || name).trim() : "";
+    const finalCode = typeof role_code === 'string' ? role_code.trim().toUpperCase() : "";
     if (!finalName || !finalCode) {
-      return res
-        .status(400)
-        .json({ error: "Role name and role code are required" });
+      return res.status(400).json({ error: "Role name and role code are required" });
     }
+
+    if (PROTECTED_SYSTEM_ROLES.includes(finalCode)) {
+      return res.status(403).json({ error: `Forbidden: '${finalCode}' is a reserved core system role code.` });
+    }
+
+    const rawOrgId = req.headers['x-org-id'];
+    const orgId = rawOrgId && rawOrgId !== 'undefined' && rawOrgId !== 'null' ? parseInt(rawOrgId, 10) : null;
+
     const result = await pool.query(
-      "INSERT INTO role (role_name, description, role_code) VALUES ($1, $2, $3) RETURNING *",
-      [finalName, description || "", finalCode],
+      "INSERT INTO role (role_name, description, role_code, is_system, organisation_id) VALUES ($1, $2, $3, false, $4) RETURNING *",
+      [finalName, description || "", finalCode, isNaN(orgId) ? null : orgId],
     );
 
-    // Auto-seed default permissions for this newly created role code
     const features = [
       "Employee Management",
       "Role-Based Access Control (RBAC)",
@@ -234,10 +317,11 @@ router.post("/", checkRbacWritePermission, async (req, res) => {
     res.status(201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to create data" });
+    res.status(500).json({ error: "Failed to create data: " + err.message });
   }
 });
 
+// PUT /:id update role
 router.put("/:id", checkRbacWritePermission, async (req, res) => {
   try {
     const { id } = req.params;
@@ -245,24 +329,28 @@ router.put("/:id", checkRbacWritePermission, async (req, res) => {
       return res.status(400).json({ error: "Valid role ID is required" });
     }
     const { role_name, name, description, role_code } = req.body;
-    const finalName = role_name || name;
-    const finalCode = role_code;
+    const finalName = typeof (role_name || name) === 'string' ? (role_name || name).trim() : "";
+    const finalCode = typeof role_code === 'string' ? role_code.trim().toUpperCase() : "";
     if (!finalName || !finalCode) {
-      return res
-        .status(400)
-        .json({ error: "Role name and role code are required" });
+      return res.status(400).json({ error: "Role name and role code are required" });
     }
-    const roleCheck = await pool.query("SELECT role_code FROM role WHERE role_id = $1", [parseInt(id, 10)]);
-    if (roleCheck.rows.length > 0 && PROTECTED_SYSTEM_ROLES.includes(roleCheck.rows[0].role_code)) {
-      return res.status(403).json({ error: "Modifying core system roles is disabled. Please contact the DB engineers." });
+
+    const roleCheck = await pool.query("SELECT * FROM role WHERE role_id = $1", [parseInt(id, 10)]);
+    if (roleCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Role not found" });
     }
+    const cur = roleCheck.rows[0];
+    if (PROTECTED_SYSTEM_ROLES.includes(cur.role_code) || cur.role_code === 'EMP' || cur.is_system) {
+      return res.status(403).json({ error: "Modifying core system roles or EMP is disabled. Please contact the DB engineers." });
+    }
+    if (finalCode !== cur.role_code && PROTECTED_SYSTEM_ROLES.includes(finalCode)) {
+      return res.status(403).json({ error: `Forbidden: Cannot rename to reserved role code '${finalCode}'.` });
+    }
+
     const result = await pool.query(
       "UPDATE role SET role_name = $1, description = $2, role_code = $3 WHERE role_id = $4 RETURNING *",
       [finalName, description || "", finalCode, parseInt(id, 10)],
     );
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Role not found" });
-    }
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
@@ -270,23 +358,31 @@ router.put("/:id", checkRbacWritePermission, async (req, res) => {
   }
 });
 
+// DELETE /:id
 router.delete("/:id", checkRbacWritePermission, async (req, res) => {
   try {
     const { id } = req.params;
     if (!id || isNaN(parseInt(id, 10))) {
       return res.status(400).json({ error: "Valid role ID is required" });
     }
-    const roleCheck = await pool.query("SELECT role_code FROM role WHERE role_id = $1", [parseInt(id, 10)]);
-    if (roleCheck.rows.length > 0 && PROTECTED_SYSTEM_ROLES.includes(roleCheck.rows[0].role_code)) {
-      return res.status(403).json({ error: "Deleting protected roles is disabled from here. Please contact the DB engineers." });
+    const roleCheck = await pool.query("SELECT * FROM role WHERE role_id = $1", [parseInt(id, 10)]);
+    if (roleCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Role not found" });
     }
-    const result = await pool.query(
+    const cur = roleCheck.rows[0];
+    if (PROTECTED_SYSTEM_ROLES.includes(cur.role_code) || cur.role_code === 'EMP' || cur.is_system) {
+      return res.status(403).json({ error: "Deleting protected system roles or EMP is disabled." });
+    }
+
+    const empCount = await pool.query("SELECT COUNT(*) FROM employee WHERE role_id = $1", [parseInt(id, 10)]);
+    if (parseInt(empCount.rows[0].count, 10) > 0) {
+      return res.status(409).json({ error: "Cannot delete role because it is currently assigned to one or more active employees." });
+    }
+
+    await pool.query(
       "DELETE FROM role WHERE role_id = $1 RETURNING role_id",
       [parseInt(id, 10)],
     );
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Role not found" });
-    }
     res.json({ message: "Deleted successfully" });
   } catch (err) {
     console.error(err);

@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
 const pool = require('../db/connection');
+const { syncEmployeeStatuses } = require('../services/workforceSync');
 const router = express.Router();
 
 router.post('/login', async (req, res) => {
@@ -28,13 +29,18 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // ✅ FIXED: Added employee_id so messaging system knows who is logged in
+    await syncEmployeeStatuses(pool, user.employee_id);
+    const updatedUserRes = await pool.query("SELECT status FROM employee WHERE employee_id = $1", [user.employee_id]);
+    const liveStatus = updatedUserRes.rows[0]?.status || user.status || "active";
+
+    // ✅ FIXED: Added employee_id & liveStatus so system knows who is logged in, if on leave, or if terminated
     res.json({
       employeeId: user.employee_id,
       name: `${user.first_name} ${user.last_name}`,
       roleCode: user.role_code,
       roleName: user.role_name || user.designation,
       designation: user.designation || "",
+      status: liveStatus,
       orgId: user.organisation_id,
       branch_id: user.branch_id
     });
