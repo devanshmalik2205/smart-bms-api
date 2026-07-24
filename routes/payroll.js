@@ -217,20 +217,22 @@ router.post("/generate", checkPayrollAdmin, async (req, res) => {
     // Bug #32: Unpaid leave deductions capped at total base salary
     const ded = round2(Math.min(basic, unpaidDays * perDayRate));
     const bon = parseNum(bonus, false);
-    const net = round2(Math.max(0, basic + bon - ded));
 
+    let ins;
     if (existing.rows.length > 0 && overwrite) {
       const pId = existing.rows[0].payroll_id;
-      const upd = await pool.query(
-        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $5 RETURNING *",
-        [basic, bon, ded, net, pId]
+      // FIXED: Do NOT send net_salary - it's GENERATED ALWAYS
+      ins = await pool.query(
+        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $4 RETURNING *",
+        [basic, bon, ded, pId]
       );
-      return res.status(200).json(upd.rows[0]);
+      return res.status(200).json(ins.rows[0]);
     }
 
-    const ins = await pool.query(
-      "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status) VALUES ($1, $2, $3, $4, $5, $6, 'pending') RETURNING *",
-      [empId, mDate, basic, bon, ded, net]
+    // FIXED: Do NOT send net_salary - it's GENERATED ALWAYS
+    ins = await pool.query(
+      "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, status) VALUES ($1, $2, $3, $4, $5, 'pending') RETURNING *",
+      [empId, mDate, basic, bon, ded]
     );
     res.status(201).json(ins.rows[0]);
   } catch (err) {
@@ -239,9 +241,12 @@ router.post("/generate", checkPayrollAdmin, async (req, res) => {
   }
 });
 
+// ============================================================================
+// CRITICAL FIX: POST /api/payroll - Do NOT send net_salary (GENERATED ALWAYS)
+// ============================================================================
 router.post("/", checkPayrollAdmin, async (req, res) => {
   try {
-    const { employee_id, month, basic_salary, bonus, deductions, net_salary, net_pay, status } = req.body;
+    const { employee_id, month, basic_salary, bonus, deductions, status } = req.body;
     if (!employee_id || isNaN(parseInt(employee_id, 10))) {
       return res.status(400).json({ error: "Valid employee_id is required" });
     }
@@ -252,38 +257,42 @@ router.post("/", checkPayrollAdmin, async (req, res) => {
     const basic = parseNum(basic_salary, false);
     const bon = parseNum(bonus, false);
     const ded = parseNum(deductions, false);
-    const providedNet = net_salary !== undefined ? net_salary : net_pay;
-    const net = providedNet !== undefined && providedNet !== null && providedNet !== "" ? parseNum(providedNet, false) : round2(basic + bon - ded);
 
-    if (basic < 0 || bon < 0 || ded < 0 || net < 0) {
-      return res.status(400).json({ error: "Salary components and net pay cannot be negative" });
+    if (basic < 0 || bon < 0 || ded < 0) {
+      return res.status(400).json({ error: "Salary components cannot be negative" });
     }
 
     const st = status || 'pending';
     const paidAt = st === 'paid' ? new Date() : null;
 
     const existing = await pool.query("SELECT payroll_id FROM payroll WHERE employee_id = $1 AND month = $2", [empId, mDate]);
+    let result;
+    
     if (existing.rows.length > 0) {
+      // UPDATE: Do NOT send net_salary - it is GENERATED ALWAYS
       const pId = existing.rows[0].payroll_id;
-      const result = await pool.query(
-        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, net_salary = $4, status = $5, paid_at = COALESCE($6, paid_at), updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $7 RETURNING *",
-        [basic, bon, ded, net, st, paidAt, pId]
+      result = await pool.query(
+        "UPDATE payroll SET basic_salary = $1, bonus = $2, deductions = $3, status = $4, paid_at = COALESCE($5, paid_at), updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $6 RETURNING *",
+        [basic, bon, ded, st, paidAt, pId]
       );
-      return res.status(200).json(result.rows[0]);
+    } else {
+      // INSERT: Do NOT send net_salary - it is GENERATED ALWAYS
+      result = await pool.query(
+        "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, status, paid_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
+        [empId, mDate, basic, bon, ded, st, paidAt]
+      );
     }
 
-    const result = await pool.query(
-      "INSERT INTO payroll (employee_id, month, basic_salary, bonus, deductions, net_salary, status, paid_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-      [empId, mDate, basic, bon, ded, net, st, paidAt]
-    );
-    res.status(201).json(result.rows[0]);
+    res.status(existing.rows.length > 0 ? 200 : 201).json(result.rows[0]);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to create payroll record: " + err.message });
   }
 });
 
-// Bug #37 & #39 & #40: PUT /:id with existence check, tenant check, and audit timestamps
+// ============================================================================
+// CRITICAL FIX: PUT /api/payroll/:id - Do NOT send net_salary (GENERATED ALWAYS)
+// ============================================================================
 router.put("/:id", checkPayrollAdmin, async (req, res) => {
   try {
     const { id } = req.params;
@@ -313,7 +322,7 @@ router.put("/:id", checkPayrollAdmin, async (req, res) => {
       }
     }
 
-    const { month, basic_salary, bonus, deductions, net_salary, net_pay, status } = req.body;
+    const { month, basic_salary, bonus, deductions, status } = req.body;
     let mDate = cur.month;
     if (month !== undefined) {
       try { mDate = getMonthDate(month); } catch (e) { return res.status(400).json({ error: e.message }); }
@@ -322,20 +331,23 @@ router.put("/:id", checkPayrollAdmin, async (req, res) => {
     const basic = basic_salary !== undefined ? parseNum(basic_salary, false) : round2(cur.basic_salary);
     const bon   = bonus !== undefined ? parseNum(bonus, false) : round2(cur.bonus);
     const ded   = deductions !== undefined ? parseNum(deductions, false) : round2(cur.deductions);
-    const providedNet = net_salary !== undefined ? net_salary : net_pay;
-    const net   = providedNet !== undefined && providedNet !== null && providedNet !== "" ? parseNum(providedNet, false) : round2(basic + bon - ded);
 
-    if (basic < 0 || bon < 0 || ded < 0 || net < 0) {
-      return res.status(400).json({ error: "Salary components and net pay cannot be negative" });
+    if (basic < 0 || bon < 0 || ded < 0) {
+      return res.status(400).json({ error: "Salary components cannot be negative" });
     }
 
     const st = status || cur.status || 'pending';
     const paidAt = (st === 'paid' && cur.status !== 'paid') ? new Date() : cur.paid_at;
 
+    // FIXED: Do NOT send net_salary - it is GENERATED ALWAYS
     const result = await pool.query(
-      "UPDATE payroll SET month = $1, basic_salary = $2, bonus = $3, deductions = $4, net_salary = $5, status = $6, paid_at = $7, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $8 RETURNING *",
-      [mDate, basic, bon, ded, net, st, paidAt, parseInt(id, 10)]
+      "UPDATE payroll SET month = $1, basic_salary = $2, bonus = $3, deductions = $4, status = $5, paid_at = $6, updated_at = CURRENT_TIMESTAMP WHERE payroll_id = $7 RETURNING *",
+      [mDate, basic, bon, ded, st, paidAt, parseInt(id, 10)]
     );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Payroll record not found" });
+    }
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
@@ -343,7 +355,7 @@ router.put("/:id", checkPayrollAdmin, async (req, res) => {
   }
 });
 
-// Bug #39: DELETE /:id with existence verification & tenant isolation
+// ─── DELETE ────────────────────────────────────────────────────────────────
 router.delete("/:id", checkPayrollAdmin, async (req, res) => {
   try {
     const { id } = req.params;
@@ -351,11 +363,12 @@ router.delete("/:id", checkPayrollAdmin, async (req, res) => {
       return res.status(400).json({ error: "Valid payroll ID is required" });
     }
 
-    const existing = await pool.query("SELECT employee_id FROM payroll WHERE payroll_id = $1", [parseInt(id, 10)]);
+    const existing = await pool.query("SELECT * FROM payroll WHERE payroll_id = $1", [parseInt(id, 10)]);
     if (existing.rows.length === 0) {
       return res.status(404).json({ error: "Payroll record not found" });
     }
 
+    // Bug #39: Tenant isolation verification
     const roleCode = req.headers['x-user-role'];
     const orgId = req.headers['x-org-id'];
     if (roleCode !== 'PA' && orgId) {
@@ -372,10 +385,10 @@ router.delete("/:id", checkPayrollAdmin, async (req, res) => {
     }
 
     await pool.query("DELETE FROM payroll WHERE payroll_id = $1", [parseInt(id, 10)]);
-    res.json({ message: "Deleted successfully" });
+    res.json({ message: "Payroll record deleted successfully" });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Failed to delete data: " + err.message });
+    res.status(500).json({ error: "Failed to delete payroll record: " + err.message });
   }
 });
 
