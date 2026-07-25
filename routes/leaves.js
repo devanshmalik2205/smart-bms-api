@@ -140,9 +140,17 @@ router.get("/halfday-today/:employeeId", async (req, res) => {
 // ─── POST create ──────────────────────────────────────────────────────────────
 router.post("/", async (req, res) => {
   try {
+    // FIX: Properly destructure all fields from req.body
+    const { employee_id, leave_type, start_date, end_date, reason, status } = req.body;
+
     const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 1000) : "";
     const empId = parseInt(employee_id, 10);
     const currentUserId = req.headers['x-user-id'];
+
+    if (!employee_id || isNaN(empId)) {
+      return res.status(400).json({ error: "Valid employee_id is required" });
+    }
+
     if (currentUserId && Number(currentUserId) !== empId) {
       return res.status(403).json({ error: "Forbidden: Submitting leave requests on behalf of other employees is not permitted. You may only apply for your own leave." });
     }
@@ -181,12 +189,13 @@ router.post("/", async (req, res) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
       [
-        empId, null,
+        empId,
+        null,
         leave_type || "Annual Leave",
         startDateStr,
         endDateStr,
         safeReason,
-        status     || "pending",
+        status || "pending",
       ]
     );
     const row = result.rows[0];
@@ -246,13 +255,14 @@ const handleLeaveUpdate = async (req, res) => {
       }
     }
 
+    // FIX: Properly destructure all fields from req.body for update
     const body = req.body;
     const leave_type             = body.leave_type             ?? cur.leave_type;
     const start_date             = (body.start_date === "" ? null : body.start_date) ?? cur.start_date;
     const end_date               = (body.end_date === "" ? null : body.end_date) ?? cur.end_date;
     const reason                 = typeof body.reason === 'string' ? body.reason.trim().slice(0, 1000) : cur.reason;
     const status                 = body.status                 ?? cur.status;
-    let rejection_reason       = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
+    let rejection_reason         = "rejection_reason"       in body ? body.rejection_reason       : cur.rejection_reason;
     const approved_checkout_time = "approved_checkout_time" in body ? body.approved_checkout_time : cur.approved_checkout_time;
 
     // Bug #23 & Bug #24: Role check & prevent self-approval/rejection when changing status
