@@ -303,4 +303,34 @@ router.patch('/:id/status', async (req, res) => {
     }
 });
 
+// DELETE /api/assets/:id - Delete an asset and its lifecycle history
+router.delete('/:id', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        const { id } = req.params;
+
+        await client.query('BEGIN');
+
+        // Delete associated lifecycle records first to satisfy foreign key constraints
+        await client.query('DELETE FROM asset_lifecycle WHERE asset_id = $1', [id]);
+
+        // Delete the actual asset
+        const result = await client.query('DELETE FROM asset WHERE asset_id = $1 RETURNING asset_id', [id]);
+
+        if (result.rowCount === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Asset not found' });
+        }
+
+        await client.query('COMMIT');
+        res.status(200).json({ message: 'Asset deleted successfully' });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('Error deleting asset:', err);
+        res.status(500).json({ error: 'Failed to delete asset' });
+    } finally {
+        client.release();
+    }
+});
+
 module.exports = router;
