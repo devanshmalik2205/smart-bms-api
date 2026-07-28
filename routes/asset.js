@@ -83,10 +83,11 @@ router.post('/', async (req, res) => {
     const client = await pool.connect();
     try {
         const { asset_name, asset_type, serial_number, status, assigned_employee_id, room_id, purchase_date } = req.body;
+        const senderId = req.headers['x-user-id'] ? parseInt(req.headers['x-user-id']) : 1;
 
         await client.query('BEGIN');
 
-        // Insert into Asset table (using serial_number as the unique barcode identifier)
+        // Insert into Asset table
         const insertAssetQuery = `
             INSERT INTO asset (asset_name, asset_type, serial_number, status, assigned_employee_id, room_id, purchase_date)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -110,6 +111,52 @@ router.post('/', async (req, res) => {
         `;
         await client.query(insertLifecycleQuery, [newAssetId]);
 
+        // Trigger Assignment Notifications if an employee was assigned right away
+        if (empId) {
+            // 1. Notify the Employee creatively
+            const empContent = JSON.stringify({
+                text: `You have been officially allocated a new ${asset_type}.`,
+                action: 'asset_assigned',
+                asset_type: asset_type,
+                asset_name: asset_name
+            });
+            
+            const notifEmpRes = await client.query(
+                `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at)
+                 VALUES ($1, $2, $3, $4, 'it', false, NOW()) RETURNING *`,
+                [senderId, empId, 'New Asset Assigned', empContent]
+            );
+
+            // 2. Notify Admins (IT, SA, PA) silently via system alert
+            const adminsRes = await client.query(`
+                SELECT e.employee_id FROM employee e
+                JOIN role r ON e.role_id = r.role_id
+                WHERE r.role_code IN ('SA', 'PA', 'IT') AND e.employee_id != $1
+            `, [empId]);
+
+            const adminContent = JSON.stringify({
+                text: `Hardware Allocation Triggered`,
+                action: 'admin_asset_alert',
+                asset_type: asset_type,
+                asset_name: asset_name,
+                emp_id: empId
+            });
+
+            for (const admin of adminsRes.rows) {
+                await client.query(
+                    `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at)
+                     VALUES ($1, $2, $3, $4, 'it', false, NOW())`,
+                    [senderId, admin.employee_id, 'Asset Allocation Log', adminContent]
+                );
+            }
+
+            // Real-time Socket Emits
+            const io = req.app.get('socketio');
+            if (io) {
+                io.emit('new_notification', notifEmpRes.rows[0]);
+            }
+        }
+
         await client.query('COMMIT');
         res.status(201).json({ message: 'Asset created successfully', asset_id: newAssetId, barcode: serial_number });
     } catch (err) {
@@ -127,8 +174,13 @@ router.put('/:id', async (req, res) => {
     try {
         const { id } = req.params;
         const { asset_name, asset_type, status, assigned_employee_id, room_id } = req.body;
+        const senderId = req.headers['x-user-id'] ? parseInt(req.headers['x-user-id']) : 1;
 
         await client.query('BEGIN');
+
+        // Check original assignment state to detect changes
+        const prevAssetRes = await client.query('SELECT assigned_employee_id FROM asset WHERE asset_id = $1', [id]);
+        const oldEmpId = prevAssetRes.rows[0]?.assigned_employee_id;
 
         const empId = assigned_employee_id ? parseInt(assigned_employee_id) : null;
         const rmId = room_id ? parseInt(room_id) : null;
@@ -149,12 +201,56 @@ router.put('/:id', async (req, res) => {
             return res.status(404).json({ error: 'Asset not found' });
         }
 
-        // Optional: Insert an event showing the asset was updated
         const insertLifecycleQuery = `
             INSERT INTO asset_lifecycle (asset_id, stage, date, remarks)
             VALUES ($1, 'Update', NOW(), 'Asset details or assignment modified by system administrator.')
         `;
         await client.query(insertLifecycleQuery, [id]);
+
+        // Trigger Assignment Notifications if assignment changed to a new employee
+        if (empId && empId !== oldEmpId) {
+            // 1. Notify the newly assigned Employee
+            const empContent = JSON.stringify({
+                text: `You have been officially allocated a ${asset_type}.`,
+                action: 'asset_assigned',
+                asset_type: asset_type,
+                asset_name: asset_name
+            });
+            
+            const notifEmpRes = await client.query(
+                `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at)
+                 VALUES ($1, $2, $3, $4, 'it', false, NOW()) RETURNING *`,
+                [senderId, empId, 'Asset Assigned', empContent]
+            );
+
+            // 2. Notify Admins
+            const adminsRes = await client.query(`
+                SELECT e.employee_id FROM employee e
+                JOIN role r ON e.role_id = r.role_id
+                WHERE r.role_code IN ('SA', 'PA', 'IT') AND e.employee_id != $1
+            `, [empId]);
+
+            const adminContent = JSON.stringify({
+                text: `Hardware Re-Allocation Triggered`,
+                action: 'admin_asset_alert',
+                asset_type: asset_type,
+                asset_name: asset_name,
+                emp_id: empId
+            });
+
+            for (const admin of adminsRes.rows) {
+                await client.query(
+                    `INSERT INTO notification (employee_id, target_employee_id, title, content, type, is_read, created_at)
+                     VALUES ($1, $2, $3, $4, 'it', false, NOW())`,
+                    [senderId, admin.employee_id, 'Asset Re-Allocation Log', adminContent]
+                );
+            }
+
+            const io = req.app.get('socketio');
+            if (io) {
+                io.emit('new_notification', notifEmpRes.rows[0]);
+            }
+        }
 
         await client.query('COMMIT');
         res.status(200).json({ message: 'Asset updated successfully', asset: result.rows[0] });
