@@ -2,20 +2,18 @@ const express = require('express');
 const pool = require('../db/connection');
 const router = express.Router();
 
-// Role codes allowed to SEND notifications
 const SENDER_ROLES = ['PA', 'SA', 'CEO', 'BM', 'DM', 'MM', 'HR', 'IT', 'MS'];
 
-// Ensure schema supports private notifications
+// Ensure schema supports private notifications via target ID
 (async () => {
     try {
         await pool.query(`ALTER TABLE notification ADD COLUMN IF NOT EXISTS target_employee_id INT`);
     } catch(e) {}
 })();
 
-// GET all notifications for current employee (with read status)
+// GET all notifications for current employee (respecting privacy via target_employee_id)
 router.get('/', async (req, res) => {
     const employeeId = req.headers['x-user-id'];
-    const orgId = req.headers['x-org-id'] || 1;
 
     if (!employeeId) return res.status(400).json({ error: 'Missing employee id' });
 
@@ -61,7 +59,6 @@ router.get('/', async (req, res) => {
     }
 });
 
-// GET unread notification count
 router.get('/unread-count', async (req, res) => {
     const employeeId = req.headers['x-user-id'];
 
@@ -93,111 +90,64 @@ router.get('/unread-count', async (req, res) => {
 
         res.json({ count: result.rows[0].count });
     } catch (err) {
-        console.error('Error fetching unread count:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
 
-// POST send a new notification (HR, IT, MS, CEO, BM, DM, MM, PA, SA only)
 router.post('/send', async (req, res) => {
     const senderId = req.headers['x-user-id'];
     const { title, content, type } = req.body;
 
-    if (!senderId || !title || !content) {
-        return res.status(400).json({ error: 'Missing required fields: title, content' });
-    }
+    if (!senderId || !title || !content) return res.status(400).json({ error: 'Missing required fields' });
 
     try {
-        // Check sender role
-        const senderResult = await pool.query(
-            `SELECT r.role_code FROM employee e
-             JOIN role r ON e.role_id = r.role_id
-             WHERE e.employee_id = $1`,
-            [parseInt(senderId)]
-        );
-
-        if (senderResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Sender not found' });
-        }
-
-        const senderRole = senderResult.rows[0].role_code;
-
-        if (!SENDER_ROLES.includes(senderRole)) {
-            return res.status(403).json({ error: 'You do not have permission to send notifications' });
+        const senderResult = await pool.query(`SELECT r.role_code FROM employee e JOIN role r ON e.role_id = r.role_id WHERE e.employee_id = $1`, [parseInt(senderId)]);
+        if (senderResult.rows.length === 0) return res.status(404).json({ error: 'Sender not found' });
+        
+        if (!SENDER_ROLES.includes(senderResult.rows[0].role_code)) {
+            return res.status(403).json({ error: 'You do not have permission to transmit alerts' });
         }
 
         const result = await pool.query(
-            `INSERT INTO notification (employee_id, title, content, type, is_read, created_at)
-             VALUES ($1, $2, $3, $4, false, NOW())
-             RETURNING notification_id, title, content, type, created_at`,
+            `INSERT INTO notification (employee_id, title, content, type, is_read, created_at) VALUES ($1, $2, $3, $4, false, NOW()) RETURNING *`,
             [parseInt(senderId), title, content, type || 'general']
         );
-
         const newNotification = result.rows[0];
 
-        // Push real-time to all connected users via Socket.IO
         const io = req.app.get('socketio');
-        if (io) {
-            io.emit('new_notification', {
-                ...newNotification,
-                sender_id: parseInt(senderId)
-            });
-        }
+        if (io) io.emit('new_notification', { ...newNotification, sender_id: parseInt(senderId) });
 
         res.status(201).json(newNotification);
     } catch (err) {
-        console.error('Error sending notification:', err);
-        res.status(500).json({ error: 'Failed to send notification' });
+        res.status(500).json({ error: 'Failed to broadcast' });
     }
 });
 
-// PATCH mark a single notification as read
 router.patch('/read/:notificationId', async (req, res) => {
     const employeeId = req.headers['x-user-id'];
     const { notificationId } = req.params;
-
-    if (!employeeId) return res.status(400).json({ error: 'Missing employee id' });
+    if (!employeeId) return res.status(400).json({ error: 'Missing id' });
 
     try {
-        await pool.query(
-            `INSERT INTO notification_read (notification_id, employee_id, read_at)
-             VALUES ($1, $2, NOW())
-             ON CONFLICT (notification_id, employee_id) DO NOTHING`,
-            [parseInt(notificationId), parseInt(employeeId)]
-        );
-
+        await pool.query(`INSERT INTO notification_read (notification_id, employee_id, read_at) VALUES ($1, $2, NOW()) ON CONFLICT (notification_id, employee_id) DO NOTHING`, [parseInt(notificationId), parseInt(employeeId)]);
         res.json({ success: true });
-    } catch (err) {
-        console.error('Error marking notification as read:', err);
-        res.status(500).json({ error: 'Server error' });
-    }
+    } catch (err) { res.status(500).json({ error: 'Server error' }); }
 });
 
-// PATCH mark ALL notifications as read
 router.patch('/read-all', async (req, res) => {
     const employeeId = req.headers['x-user-id'];
-
-    if (!employeeId) return res.status(400).json({ error: 'Missing employee id' });
+    if (!employeeId) return res.status(400).json({ error: 'Missing id' });
 
     try {
         await pool.query(
             `INSERT INTO notification_read (notification_id, employee_id, read_at)
-             SELECT n.notification_id, $1, NOW()
-             FROM notification n
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM notification_read nr
-                 WHERE nr.notification_id = n.notification_id
-                 AND nr.employee_id = $1
-             )
+             SELECT n.notification_id, $1, NOW() FROM notification n
+             WHERE NOT EXISTS (SELECT 1 FROM notification_read nr WHERE nr.notification_id = n.notification_id AND nr.employee_id = $1)
              ON CONFLICT (notification_id, employee_id) DO NOTHING`,
             [parseInt(employeeId)]
         );
-
         res.json({ success: true });
-    } catch (err) {
-        console.error('Error marking all as read:', err);
-        res.status(500).json({ error: 'Server error' });
-    }
+    } catch (err) { res.status(500).json({ error: 'Server error' }); }
 });
 
 module.exports = router;
