@@ -78,6 +78,42 @@ router.post("/checkin", async (req, res) => {
       return res.status(403).json({ error: "Terminated or inactive employees cannot check in." });
     }
 
+    // ── Get authoritative IST time ────────────────────────────────────────────
+    const nowResult = await pool.query(
+      `SELECT TO_CHAR((NOW() AT TIME ZONE 'Asia/Kolkata')::time, 'HH24:MI') AS ist_time,
+              EXTRACT(HOUR   FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) AS ist_hour,
+              EXTRACT(MINUTE FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) AS ist_minute,
+              (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS ist_date`
+    );
+    const { ist_hour, ist_minute, ist_date } = nowResult.rows[0];
+    const totalNowMinutes = Number(ist_hour) * 60 + Number(ist_minute);
+    const CHECK_IN_OPEN_MINUTES  = 9 * 60;       // 09:00
+    const LATE_THRESHOLD_MINUTES = 9 * 60 + 10;  // 09:10
+
+    // ── Time gate: check-in only allowed at or after 09:00 IST ───────────────
+    if (totalNowMinutes < CHECK_IN_OPEN_MINUTES) {
+      return res.status(403).json({
+        error: "Check-in is not available yet. The office opens at 09:00 AM.",
+      });
+    }
+
+    // ── Leave block: deny check-in if employee has an approved leave today ────
+    const leaveBlock = await pool.query(
+      `SELECT leave_type FROM leave_request
+       WHERE employee_id = $1
+         AND status = 'approved'
+         AND leave_type != 'Half Day'
+         AND start_date <= $2
+         AND end_date   >= $2
+       LIMIT 1`,
+      [empId, ist_date]
+    );
+    if (leaveBlock.rows.length > 0) {
+      return res.status(403).json({
+        error: `You have an approved ${leaveBlock.rows[0].leave_type} today. Check-in is not available on leave days.`,
+      });
+    }
+
     // Prevent double check-in with row lock / transaction check
     const existing = await pool.query(
       `SELECT attendance_id FROM attendance
@@ -93,6 +129,9 @@ router.post("/checkin", async (req, res) => {
       });
     }
 
+    // ── Determine attendance status: 'late' if after 09:10, else 'present' ───
+    const checkInStatus = totalNowMinutes > LATE_THRESHOLD_MINUTES ? 'late' : 'present';
+
     const safeNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : null;
 
     const result = await pool.query(
@@ -101,7 +140,7 @@ router.post("/checkin", async (req, res) => {
          $1,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
          (NOW() AT TIME ZONE 'Asia/Kolkata')::time,
-         'present',
+         $3,
          $2
        )
        ON CONFLICT DO NOTHING
@@ -109,7 +148,7 @@ router.post("/checkin", async (req, res) => {
          TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
          TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time,
          attendance_date::text AS attendance_date`,
-      [empId, safeNotes]
+      [empId, safeNotes, checkInStatus]
     );
     if (result.rows.length === 0) {
       const reCheck = await pool.query(
@@ -141,7 +180,7 @@ router.put("/checkout/:id", async (req, res) => {
     if (!id || isNaN(parseInt(id, 10))) {
       return res.status(400).json({ error: "Valid attendance ID is required" });
     }
-    const { is_half_day, notes } = req.body;
+    const { notes } = req.body;
 
     // Fetch existing check-in time and date
     const current = await pool.query(
@@ -163,29 +202,80 @@ router.put("/checkout/:id", async (req, res) => {
       }
     }
 
+    const attDateStr = new Date(current.rows[0].attendance_date).toISOString().slice(0, 10);
+
+    // Authoritative half-day determination: never trust a client-supplied flag for this —
+    // only an actually-approved Half Day leave covering this exact attendance date counts.
+    const halfDayCheck = await pool.query(
+      `SELECT TO_CHAR(approved_checkout_time, 'HH24:MI') AS approved_checkout_time
+       FROM leave_request
+       WHERE employee_id = $1
+         AND leave_type = 'Half Day'
+         AND status = 'approved'
+         AND start_date <= $2::date
+         AND end_date   >= $2::date
+       LIMIT 1`,
+      [current.rows[0].employee_id, attDateStr]
+    );
+    const approvedHalfDay = halfDayCheck.rows[0] || null;
+    const is_half_day = !!approvedHalfDay;
+
+    // ── Leave block: deny checkout if employee has a full-day approved leave today ──
+    if (!is_half_day) {
+      const fullDayLeaveBlock = await pool.query(
+        `SELECT leave_type FROM leave_request
+         WHERE employee_id = $1
+           AND status = 'approved'
+           AND leave_type != 'Half Day'
+           AND start_date <= $2::date
+           AND end_date   >= $2::date
+         LIMIT 1`,
+        [current.rows[0].employee_id, attDateStr]
+      );
+      if (fullDayLeaveBlock.rows.length > 0) {
+        return res.status(403).json({
+          error: `You have an approved ${fullDayLeaveBlock.rows[0].leave_type} today. Check-out is not available on leave days.`,
+        });
+      }
+    }
+
     // Get current IST time and date
     const nowResult = await pool.query(
       `SELECT TO_CHAR((NOW() AT TIME ZONE 'Asia/Kolkata')::time, 'HH24:MI') AS ist_time,
               TO_CHAR((NOW() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS ist_date_str,
+              EXTRACT(HOUR   FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) AS ist_hour,
+              EXTRACT(MINUTE FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) AS ist_minute,
               (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS ist_date`
     );
-    const attDateStr = new Date(current.rows[0].attendance_date).toISOString().slice(0, 10);
     const todayDateStr = nowResult.rows[0].ist_date_str;
-    
+    const { ist_hour, ist_minute } = nowResult.rows[0];
+    const totalNowMinutes = Number(ist_hour) * 60 + Number(ist_minute);
+    const CHECK_OUT_OPEN_MINUTES = 17 * 60; // 17:00
+
     if (attDateStr !== todayDateStr && !is_half_day) {
       return res.status(400).json({ error: "Check-out must occur on the same calendar day as check-in. Please contact HR." });
+    }
+
+    // ── Time gate: normal checkout only at or after 17:00 IST ────────────────
+    if (!is_half_day && totalNowMinutes < CHECK_OUT_OPEN_MINUTES) {
+      return res.status(403).json({
+        error: "Check-out is not available yet. You can check out at or after 05:00 PM.",
+      });
     }
 
     const checkOutTime = nowResult.rows[0].ist_time;
     let checkInTime = String(current.rows[0].check_in_time).slice(0, 5);
     if (!/^\d{2}:\d{2}$/.test(checkInTime)) checkInTime = "09:00";
-    if (checkOutTime < checkInTime && !is_half_day) {
+    if (checkOutTime < checkInTime) {
       return res.status(400).json({ error: "Check-out time cannot be earlier than check-in time." });
+    }
+    if (is_half_day && approvedHalfDay.approved_checkout_time && checkOutTime < approvedHalfDay.approved_checkout_time) {
+      return res.status(400).json({ error: `Check-out is not allowed before your approved half-day time of ${approvedHalfDay.approved_checkout_time}.` });
     }
 
     let totalHours = calcHoursBetween(checkInTime, checkOutTime);
     totalHours = Math.min(Math.max(0, totalHours), 24);
-    const status = (is_half_day === true || is_half_day === "true") ? "half_day" : "present";
+    const status = is_half_day ? "half_day" : "present";
     const safeNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : null;
 
     const result = await pool.query(
@@ -221,6 +311,7 @@ const checkAttendanceWrite = (req, res, next) => {
 router.get("/", async (req, res) => {
   const roleCode = req.headers['x-user-role'];
   const orgId = req.headers['x-org-id'];
+  const currentUserId = req.headers['x-user-id'];
   try {
     const { start_date, end_date, attendance_status, status, department_id, employee_id } = req.query;
     let query = `
@@ -236,7 +327,13 @@ router.get("/", async (req, res) => {
     `;
     const params = [];
     const whereClauses = [];
-    if (roleCode !== 'PA' && orgId) {
+    if (roleCode === 'EMP' && currentUserId) {
+      // Unprivileged employees only ever get their own attendance, regardless of query filters —
+      // previously this endpoint returned every org record to any authenticated caller and relied
+      // solely on the frontend to hide rows it didn't want shown.
+      params.push(currentUserId);
+      whereClauses.push(`a.employee_id = $${params.length}`);
+    } else if (roleCode !== 'PA' && orgId) {
       params.push(orgId);
       whereClauses.push(`(b.organisation_id = $${params.length} OR (e.department_id IS NULL AND NOT EXISTS (SELECT 1 FROM department d2 JOIN branch b2 ON d2.branch_id = b2.branch_id WHERE b2.organisation_id != $${params.length})))`);
     } else if (roleCode !== 'PA' && !orgId) {
@@ -315,9 +412,27 @@ router.post("/", checkAttendanceWrite, async (req, res) => {
     if (empCheck.rows.length === 0) return res.status(404).json({ error: "Employee not found" });
     if (empCheck.rows[0].status === 'terminated') return res.status(403).json({ error: "Cannot create attendance for terminated employee" });
 
+    const existing = await pool.query(
+      `SELECT attendance_id, total_hours,
+         TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
+         TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time
+       FROM attendance WHERE employee_id = $1 AND attendance_date = $2`,
+      [empId, attDate]
+    );
+    const existingRow = existing.rows[0] || null;
+
     let inTime = check_in_time;
     let outTime = check_out_time;
     let hrs = total_hours !== undefined && total_hours !== null && total_hours !== "" ? parseFloat(String(total_hours).replace(/[^0-9.]/g, "")) : NaN;
+
+    // Prefer whatever is already on record for this date before falling back to branch/hardcoded
+    // defaults — otherwise leaving a field blank while editing status silently overwrites real
+    // GPS-verified check-in/out times with generic defaults.
+    if (existingRow) {
+      if (!inTime) inTime = existingRow.check_in_time;
+      if (!outTime) outTime = existingRow.check_out_time;
+      if (isNaN(hrs) && existingRow.total_hours != null) hrs = Number(existingRow.total_hours);
+    }
 
     if (!inTime || !outTime || isNaN(hrs)) {
       const branchRes = await pool.query(
@@ -346,9 +461,12 @@ router.post("/", checkAttendanceWrite, async (req, res) => {
     }
     hrs = Math.min(Math.max(0, hrs), 24);
 
-    const existing = await pool.query("SELECT attendance_id FROM attendance WHERE employee_id = $1 AND attendance_date = $2", [empId, attDate]);
-    if (existing.rows.length > 0) {
-      const attId = existing.rows[0].attendance_id;
+    if (inTime && outTime && String(outTime).slice(0, 5) < String(inTime).slice(0, 5)) {
+      return res.status(400).json({ error: "Check-out time cannot be earlier than check-in time." });
+    }
+
+    if (existingRow) {
+      const attId = existingRow.attendance_id;
       const result = await pool.query(
         `UPDATE attendance
          SET check_in_time      = $1::time,
@@ -419,9 +537,30 @@ router.put("/:id", checkAttendanceWrite, async (req, res) => {
       return res.status(400).json({ error: "Invalid attendance_date format" });
     }
     const attStatus = normalizeStatus(attendance_status || status || "present");
-    let hrs = total_hours !== undefined && total_hours !== null && total_hours !== "" ? parseFloat(String(total_hours).replace(/[^0-9.]/g, "")) : 8;
+
+    const existing = await pool.query(
+      `SELECT total_hours, TO_CHAR(check_in_time, 'HH24:MI') AS check_in_time,
+              TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time
+       FROM attendance WHERE attendance_id = $1`,
+      [parseInt(id, 10)]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: "Attendance record not found" });
+    }
+    const existingRow = existing.rows[0];
+
+    const inTime = check_in_time || existingRow.check_in_time || "09:00";
+    const outTime = check_out_time || existingRow.check_out_time || "17:00";
+
+    let hrs = total_hours !== undefined && total_hours !== null && total_hours !== ""
+      ? parseFloat(String(total_hours).replace(/[^0-9.]/g, ""))
+      : (existingRow.total_hours != null ? Number(existingRow.total_hours) : 8);
     if (isNaN(hrs)) hrs = 8;
     hrs = Math.min(Math.max(0, hrs), 24);
+
+    if (String(outTime).slice(0, 5) < String(inTime).slice(0, 5)) {
+      return res.status(400).json({ error: "Check-out time cannot be earlier than check-in time." });
+    }
 
     const result = await pool.query(
       `UPDATE attendance
@@ -435,7 +574,7 @@ router.put("/:id", checkAttendanceWrite, async (req, res) => {
          TO_CHAR(check_in_time,  'HH24:MI') AS check_in_time,
          TO_CHAR(check_out_time, 'HH24:MI') AS check_out_time,
          attendance_date::text AS attendance_date`,
-      [attDate, check_in_time || "09:00", check_out_time || "17:00", hrs, attStatus, parseInt(id, 10)]
+      [attDate, inTime, outTime, hrs, attStatus, parseInt(id, 10)]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Attendance record not found" });

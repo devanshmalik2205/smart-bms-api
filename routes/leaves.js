@@ -3,18 +3,6 @@ const router = express.Router();
 const pool = require("../db/connection");
 const { syncEmployeeStatuses } = require("../services/workforceSync");
 
-// Helper: robustly calculate total leave days between two date strings safely against DST
-const calculateLeaveDays = (startStr, endStr) => {
-  if (!startStr || !endStr) return 0;
-  const s = new Date(startStr);
-  const e = new Date(endStr);
-  if (isNaN(s.getTime()) || isNaN(e.getTime())) return 0;
-  const sUTC = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate());
-  const eUTC = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate());
-  const diff = Math.round((eUTC - sUTC) / (1000 * 60 * 60 * 24)) + 1;
-  return Math.max(0, diff);
-};
-
 // ─── Auto-migrate: add new columns & leave_type table ─────────────────────────
 (async () => {
   try {
@@ -124,9 +112,10 @@ router.get("/halfday-today/:employeeId", async (req, res) => {
        FROM leave_request
        WHERE employee_id = $1
          AND leave_type = 'Half Day'
-         AND status = 'approved'
+         AND status IN ('pending', 'approved')
          AND start_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
          AND end_date   >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+       ORDER BY (status = 'approved') DESC, leave_id DESC
        LIMIT 1`,
       [parseInt(employeeId, 10)]
     );
@@ -146,13 +135,25 @@ router.post("/", async (req, res) => {
     const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 1000) : "";
     const empId = parseInt(employee_id, 10);
     const currentUserId = req.headers['x-user-id'];
+    const roleCode = req.headers['x-user-role'];
 
     if (!employee_id || isNaN(empId)) {
       return res.status(400).json({ error: "Valid employee_id is required" });
     }
 
-    if (currentUserId && Number(currentUserId) !== empId) {
-      return res.status(403).json({ error: "Forbidden: Submitting leave requests on behalf of other employees is not permitted. You may only apply for your own leave." });
+    // Only unprivileged EMP accounts are restricted to applying for themselves.
+    // Managers/HR/admins are expected to submit leave on behalf of their team via the Employee dropdown.
+    if (roleCode === 'EMP' && currentUserId && Number(currentUserId) !== empId) {
+      return res.status(403).json({ error: "Forbidden: You may only apply for your own leave." });
+    }
+
+    const empCheck = await pool.query("SELECT status FROM employee WHERE employee_id = $1", [empId]);
+    if (empCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Employee not found" });
+    }
+    const empStatus = String(empCheck.rows[0].status || "").toLowerCase();
+    if (empStatus === 'terminated' || empStatus === 'inactive') {
+      return res.status(403).json({ error: "Cannot submit a leave request for a terminated or inactive employee." });
     }
 
     const today = new Date().toISOString().slice(0, 10);
@@ -165,6 +166,16 @@ router.post("/", async (req, res) => {
     if (new Date(startDateStr) > new Date(endDateStr)) {
       return res.status(400).json({ error: "End date cannot be earlier than start date" });
     }
+
+    // Past-date guard: employees cannot apply for leave on dates before today (IST)
+    const todayResult = await pool.query(
+      `SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS ist_today`
+    );
+    const istToday = todayResult.rows[0].ist_today; // YYYY-MM-DD string from PG
+    if (startDateStr < String(istToday).slice(0, 10)) {
+      return res.status(400).json({ error: "Cannot apply for leave on a past date. Please select today or a future date." });
+    }
+
     const isHalf = typeof leave_type === 'string' && leave_type.toLowerCase().replace(/[^a-z]/g, '') === 'halfday';
     if (isHalf && startDateStr !== endDateStr) {
       return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
@@ -267,7 +278,7 @@ const handleLeaveUpdate = async (req, res) => {
 
     // Bug #23 & Bug #24: Role check & prevent self-approval/rejection when changing status
     if (status && status !== cur.status && status !== 'cancelled') {
-      if (!['HR', 'MS', 'SS', 'SA', 'PA', 'CEO'].includes(roleCode)) {
+      if (!isAdmin) {
         return res.status(403).json({ error: "Forbidden: You do not have permission to approve or reject leave requests." });
       }
       if (currentUserId && Number(currentUserId) === Number(cur.employee_id)) {
@@ -290,9 +301,38 @@ const handleLeaveUpdate = async (req, res) => {
       if (new Date(start_date) > new Date(end_date)) {
         return res.status(400).json({ error: "End date cannot be earlier than start date" });
       }
+
+      // Past-date guard on edit: only enforce when an employee (non-admin) is editing dates
+      if (!isAdmin) {
+        const todayResult = await pool.query(
+          `SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS ist_today`
+        );
+        const istToday = String(todayResult.rows[0].ist_today).slice(0, 10);
+        if (start_date < istToday) {
+          return res.status(400).json({ error: "Cannot set a leave start date in the past." });
+        }
+      }
+
       const isHalf = typeof leave_type === 'string' && leave_type.toLowerCase().replace(/[^a-z]/g, '') === 'halfday';
       if (isHalf && start_date !== end_date) {
         return res.status(400).json({ error: "Half Day leaves must have the same start and end date" });
+      }
+    }
+
+    // Date-overlap guard: prevents an edit (date change or approval) from creating a duplicate/
+    // overlapping leave for this employee, excluding this record's own (unchanged) rows.
+    if (start_date && end_date && (status === 'pending' || status === 'approved')) {
+      const overlapCheck = await pool.query(
+        `SELECT leave_id FROM leave_request
+         WHERE employee_id = $1
+           AND leave_id != $2
+           AND status IN ('pending', 'approved')
+           AND start_date <= $4
+           AND end_date >= $3`,
+        [cur.employee_id, parseInt(id, 10), start_date, end_date]
+      );
+      if (overlapCheck.rows.length > 0) {
+        return res.status(409).json({ error: "Date overlap: This employee already has another pending or approved leave overlapping this date range." });
       }
     }
 
